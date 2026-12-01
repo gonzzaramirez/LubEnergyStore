@@ -3,7 +3,8 @@
 import { useState, useEffect, useMemo } from "react";
 import { getProducts } from "@/lib/api/product";
 import { createSale } from "@/lib/api/sales";
-import { Product } from "@/lib/types";
+import { validateDiscountCode, getDiscountCodes } from "@/lib/api/discount-code";
+import { Product, DiscountCode } from "@/lib/types";
 import { formatPrice } from "@/lib/products";
 import { X, Search } from "lucide-react";
 import { format } from "date-fns";
@@ -32,6 +33,12 @@ export default function CreateSaleDialog({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [discountCodes, setDiscountCodes] = useState<DiscountCode[]>([]);
+  const [selectedDiscountCode, setSelectedDiscountCode] = useState("");
+  const [appliedDiscount, setAppliedDiscount] = useState<{ code: string; discountPercent: number } | null>(null);
+  const [discountError, setDiscountError] = useState<string | null>(null);
+  const [validatingDiscount, setValidatingDiscount] = useState(false);
+
   useEffect(() => {
     const now = new Date();
     setDateStr(format(now, "yyyy-MM-dd"));
@@ -48,6 +55,16 @@ export default function CreateSaleDialog({
       }
     };
     fetchProds();
+
+    const fetchCodes = async () => {
+      try {
+        const data = await getDiscountCodes();
+        setDiscountCodes(data.filter((c) => c.isActive));
+      } catch (e) {
+        console.error(e);
+      }
+    };
+    fetchCodes();
   }, []);
 
   const filteredProducts = useMemo(() => {
@@ -65,10 +82,44 @@ export default function CreateSaleDialog({
   // Price: flavor override > product price
   const unitPrice = selectedFlavor?.price ?? selectedProduct?.price ?? 0;
   const calculatedTotal = unitPrice * quantity;
+  const discountAmount = appliedDiscount
+    ? Math.round(calculatedTotal * (appliedDiscount.discountPercent / 100))
+    : 0;
+  const finalTotal = calculatedTotal - discountAmount;
+
+  // Re-validate applied discount when the sale total changes
+  useEffect(() => {
+    if (selectedDiscountCode) {
+      handleDiscountChange(selectedDiscountCode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [calculatedTotal]);
 
   const handleProductSelect = (id: string) => {
     setProductId(id);
     setFlavorId(""); // Reset flavor when product changes
+    setAppliedDiscount(null);
+    setSelectedDiscountCode("");
+    setDiscountError(null);
+  };
+
+  const handleDiscountChange = async (code: string) => {
+    setSelectedDiscountCode(code);
+    setDiscountError(null);
+    if (!code) {
+      setAppliedDiscount(null);
+      return;
+    }
+    setValidatingDiscount(true);
+    try {
+      const result = await validateDiscountCode(code, calculatedTotal);
+      setAppliedDiscount({ code: result.code, discountPercent: result.discountPercent });
+    } catch (err: any) {
+      setDiscountError(err.message || "Código no válido");
+      setAppliedDiscount(null);
+    } finally {
+      setValidatingDiscount(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -97,7 +148,8 @@ export default function CreateSaleDialog({
         quantity,
         paymentMethod,
         location,
-        createdAt
+        createdAt,
+        discountCode: appliedDiscount ? appliedDiscount.code : undefined,
       });
       onSuccess();
     } catch (err: any) {
@@ -225,6 +277,11 @@ export default function CreateSaleDialog({
                 <div className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-md text-slate-900 font-bold">
                   {productId ? formatPrice(calculatedTotal) : "—"}
                 </div>
+                {appliedDiscount && (
+                  <div className="text-sm text-green-600 font-medium">
+                    Descuento {appliedDiscount.discountPercent}% (-{formatPrice(discountAmount)}) → Total: {formatPrice(finalTotal)}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1">
@@ -272,6 +329,38 @@ export default function CreateSaleDialog({
                   className="w-full px-3 py-2 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-black"
                 />
               </div>
+            </div>
+
+            {/* CÓDIGO DE DESCUENTO */}
+            <div className="space-y-2 border-t border-slate-200 pt-4">
+              <label className="block text-sm font-medium text-slate-700">
+                Cupón de descuento (opcional)
+              </label>
+              <select
+                value={selectedDiscountCode}
+                onChange={(e) => handleDiscountChange(e.target.value)}
+                disabled={validatingDiscount}
+                className="w-full px-3 py-2 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-black text-sm"
+              >
+                <option value="">Sin cupón</option>
+                {discountCodes.map((c) => (
+                  <option key={c.id} value={c.code}>
+                    {c.code} — {c.discountPercent}% OFF
+                    {c.description ? ` (${c.description})` : ""}
+                  </option>
+                ))}
+              </select>
+              {validatingDiscount && (
+                <p className="text-xs text-slate-500">Validando cupón...</p>
+              )}
+              {appliedDiscount && (
+                <p className="text-xs text-green-600 font-medium">
+                  Cupón aplicado: {appliedDiscount.code} (-{appliedDiscount.discountPercent}%) → Total: {formatPrice(finalTotal)}
+                </p>
+              )}
+              {discountError && (
+                <p className="text-xs text-red-600">{discountError}</p>
+              )}
             </div>
 
           </form>

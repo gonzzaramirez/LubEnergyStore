@@ -30,4 +30,8 @@ export class CreateSaleDto {
   @IsOptional()
   @IsString()
   createdAt?: string;
+
+  @IsOptional()
+  @IsString()
+  discountCode?: string;
 }

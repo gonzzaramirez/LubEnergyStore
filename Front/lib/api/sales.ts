@@ -13,6 +13,7 @@ export interface Sale {
   location: SaleLocation;
   purchasePrice: number | null;
   unitSalePrice: number | null;
+  discountCode?: string | null;
   createdAt: string;
   product?: {
     name: string;
@@ -31,6 +32,7 @@ export interface CreateSaleDto {
   paymentMethod: SalePaymentMethod;
   location: SaleLocation;
   createdAt?: string;
+  discountCode?: string;
 }
 
 // --- Reports types ---
@@ -101,6 +103,7 @@ export interface ReportsFilters {
   endDate?: string;
   location?: SaleLocation;
   paymentMethod?: SalePaymentMethod;
+  discountCode?: string;
 }
 
 export interface PaginatedSalesResponse {
@@ -116,12 +119,14 @@ export async function getSales(
   limit?: number,
   startDate?: string,
   endDate?: string,
+  discountCode?: string,
 ): Promise<PaginatedSalesResponse> {
   const url = new URL(`${API_URL}/sales`);
   if (page) url.searchParams.append('page', page.toString());
   if (limit) url.searchParams.append('limit', limit.toString());
   if (startDate) url.searchParams.append('startDate', startDate);
   if (endDate) url.searchParams.append('endDate', endDate);
+  if (discountCode) url.searchParams.append('discountCode', discountCode);
 
   const response = await fetch(url.toString(), {
     cache: "no-store",
@@ -156,6 +161,7 @@ export async function getSalesReports(filters: ReportsFilters = {}): Promise<Sal
   if (filters.endDate) url.searchParams.append('endDate', filters.endDate);
   if (filters.location) url.searchParams.append('location', filters.location);
   if (filters.paymentMethod) url.searchParams.append('paymentMethod', filters.paymentMethod);
+  if (filters.discountCode) url.searchParams.append('discountCode', filters.discountCode);
 
   const response = await fetch(url.toString(), {
     cache: "no-store",

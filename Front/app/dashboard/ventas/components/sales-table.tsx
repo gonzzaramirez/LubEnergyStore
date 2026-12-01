@@ -44,6 +44,7 @@ export default function SalesTable({ sales, page, totalPages, onPageChange }: Sa
               <th className="px-6 py-4">Costo ($)</th>
               <th className="px-6 py-4">Ganancia ($)</th>
               <th className="px-6 py-4">Método de Pago</th>
+              <th className="px-6 py-4">Cupón</th>
               <th className="px-6 py-4">Sucursal</th>
             </tr>
           </thead>
@@ -87,6 +88,15 @@ export default function SalesTable({ sales, page, totalPages, onPageChange }: Sa
                   }`}>
                     {paymentLabels[sale.paymentMethod] || sale.paymentMethod}
                   </span>
+                </td>
+                <td className="px-6 py-4 text-slate-600">
+                  {sale.discountCode ? (
+                    <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-700">
+                      {sale.discountCode}
+                    </span>
+                  ) : (
+                    "—"
+                  )}
                 </td>
                 <td className="px-6 py-4 text-slate-600">
                   {locationLabels[sale.location] || sale.location}

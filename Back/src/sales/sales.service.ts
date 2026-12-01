@@ -10,6 +10,7 @@ export interface ReportsFilters {
   endDate?: string;
   location?: Location;
   paymentMethod?: PaymentMethod;
+  discountCode?: string;
 }
 
 @Injectable()
@@ -17,7 +18,7 @@ export class SalesService {
   constructor(private readonly prisma: PrismaService) {}
 
   async create(createSaleDto: CreateSaleDto) {
-    const { productId, flavorId, quantity, paymentMethod, location, createdAt } =
+    const { productId, flavorId, quantity, paymentMethod, location, createdAt, discountCode } =
       createSaleDto;
 
     return this.prisma.$transaction(async (tx) => {
@@ -38,7 +39,7 @@ export class SalesService {
         }
 
         const price = flavor.price ?? flavor.product.price;
-        const totalAmount = price * quantity;
+        let totalAmount = price * quantity;
 
         // FIFO cost allocation for this flavor
         let purchasePrice: number | null = null;
@@ -77,6 +78,39 @@ export class SalesService {
           }
         }
 
+        // Apply discount code if provided
+        let appliedDiscountCode: string | undefined;
+        if (discountCode) {
+          const code = discountCode.toUpperCase();
+          const discountRepo = (tx as any).discountCode ?? this.prisma.discountCode;
+          const dc = await discountRepo.findUnique({ where: { code } });
+          if (!dc) {
+            throw new BadRequestException('Código de descuento no válido');
+          }
+          if (!dc.isActive) {
+            throw new BadRequestException('Este código de descuento no está activo');
+          }
+          const now = new Date();
+          if (dc.validFrom && now < dc.validFrom) {
+            throw new BadRequestException('Este código de descuento aún no está vigente');
+          }
+          if (dc.validUntil && now > dc.validUntil) {
+            throw new BadRequestException('Este código de descuento ha expirado');
+          }
+          if (dc.usageLimit !== null && dc.usageCount >= dc.usageLimit) {
+            throw new BadRequestException('Este código de descuento ha alcanzado su límite de usos');
+          }
+          if (dc.minOrderAmount !== null && totalAmount < dc.minOrderAmount) {
+            throw new BadRequestException(`El monto mínimo para usar este código es $${dc.minOrderAmount}`);
+          }
+          totalAmount = Math.round(totalAmount * (1 - dc.discountPercent / 100));
+          appliedDiscountCode = code;
+          await discountRepo.update({
+            where: { id: dc.id },
+            data: { usageCount: dc.usageCount + 1 },
+          });
+        }
+
         await tx.productFlavor.update({
           where: { id: flavorId },
           data: { stockQuantity: { decrement: quantity } },
@@ -92,6 +126,7 @@ export class SalesService {
             unitSalePrice,
             paymentMethod,
             location,
+            discountCode: appliedDiscountCode,
             createdAt: createdAt ? new Date(createdAt) : undefined,
           },
           include: {
@@ -117,7 +152,7 @@ export class SalesService {
         );
       }
 
-      const totalAmount = product.price * quantity;
+      let totalAmount = product.price * quantity;
 
       // FIFO cost allocation
       let purchasePrice: number | null = null;
@@ -156,6 +191,39 @@ export class SalesService {
         }
       }
 
+      // Apply discount code if provided
+      let appliedDiscountCode: string | undefined;
+      if (discountCode) {
+        const code = discountCode.toUpperCase();
+        const discountRepo = (tx as any).discountCode ?? this.prisma.discountCode;
+        const dc = await discountRepo.findUnique({ where: { code } });
+        if (!dc) {
+          throw new BadRequestException('Código de descuento no válido');
+        }
+        if (!dc.isActive) {
+          throw new BadRequestException('Este código de descuento no está activo');
+        }
+        const now = new Date();
+        if (dc.validFrom && now < dc.validFrom) {
+          throw new BadRequestException('Este código de descuento aún no está vigente');
+        }
+        if (dc.validUntil && now > dc.validUntil) {
+          throw new BadRequestException('Este código de descuento ha expirado');
+        }
+        if (dc.usageLimit !== null && dc.usageCount >= dc.usageLimit) {
+          throw new BadRequestException('Este código de descuento ha alcanzado su límite de usos');
+        }
+        if (dc.minOrderAmount !== null && totalAmount < dc.minOrderAmount) {
+          throw new BadRequestException(`El monto mínimo para usar este código es $${dc.minOrderAmount}`);
+        }
+        totalAmount = Math.round(totalAmount * (1 - dc.discountPercent / 100));
+        appliedDiscountCode = code;
+        await discountRepo.update({
+          where: { id: dc.id },
+          data: { usageCount: dc.usageCount + 1 },
+        });
+      }
+
       await tx.product.update({
         where: { id: productId },
         data: { stockQuantity: { decrement: quantity } },
@@ -170,6 +238,7 @@ export class SalesService {
           unitSalePrice,
           paymentMethod,
           location,
+          discountCode: appliedDiscountCode,
           createdAt: createdAt ? new Date(createdAt) : undefined,
         },
         include: {
@@ -201,10 +270,16 @@ export class SalesService {
     endDate?: string,
     page: number = 1,
     limit: number = 20,
+    discountCode?: string,
   ) {
     const where: any = {};
     const dateFilter = this.buildDateWhere(startDate, endDate);
     if (dateFilter) where.createdAt = dateFilter;
+    if (discountCode === '__none__') {
+      where.discountCode = null;
+    } else if (discountCode) {
+      where.discountCode = discountCode;
+    }
 
     const skip = (page - 1) * limit;
 
@@ -237,6 +312,11 @@ export class SalesService {
     if (dateFilter) where.createdAt = dateFilter;
     if (filters.location) where.location = filters.location;
     if (filters.paymentMethod) where.paymentMethod = filters.paymentMethod;
+    if (filters.discountCode === '__none__') {
+      where.discountCode = null;
+    } else if (filters.discountCode) {
+      where.discountCode = filters.discountCode;
+    }
 
     const sales = await this.prisma.sale.findMany({
       where,

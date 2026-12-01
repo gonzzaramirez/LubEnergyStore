@@ -1,7 +1,10 @@
 "use client";
 
 import { SaleLocation, SalePaymentMethod, ReportsFilters } from "@/lib/api/sales";
-import { Calendar, MapPin, CreditCard, X } from "lucide-react";
+import { getDiscountCodes } from "@/lib/api/discount-code";
+import { DiscountCode } from "@/lib/types";
+import { Calendar, MapPin, CreditCard, Ticket, X } from "lucide-react";
+import { useEffect, useState } from "react";
 
 interface Shortcut {
   label: string;
@@ -71,8 +74,16 @@ interface ReportsFiltersProps {
 }
 
 export default function ReportsFiltersPanel({ filters, onChange }: ReportsFiltersProps) {
+  const [discountCodes, setDiscountCodes] = useState<DiscountCode[]>([]);
+
+  useEffect(() => {
+    getDiscountCodes()
+      .then((data) => setDiscountCodes(data))
+      .catch(() => {});
+  }, []);
+
   const hasActiveFilters =
-    filters.startDate || filters.endDate || filters.location || filters.paymentMethod;
+    filters.startDate || filters.endDate || filters.location || filters.paymentMethod || filters.discountCode;
 
   const isShortcutActive = (shortcut: Shortcut) => {
     const range = shortcut.getRange();
@@ -154,6 +165,24 @@ export default function ReportsFiltersPanel({ filters, onChange }: ReportsFilter
             <option value="">Todos los métodos</option>
             <option value="CASH">Efectivo</option>
             <option value="TRANSFER">Transferencia</option>
+          </select>
+        </div>
+
+        {/* Discount code */}
+        <div className="flex items-center gap-2">
+          <Ticket className="w-4 h-4 text-slate-400 shrink-0" />
+          <select
+            value={filters.discountCode ?? ""}
+            onChange={(e) => onChange({ ...filters, discountCode: e.target.value || undefined })}
+            className="px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-black bg-white"
+          >
+            <option value="">Todos los cupones</option>
+            <option value="__none__">Sin cupón</option>
+            {discountCodes.map((c) => (
+              <option key={c.id} value={c.code}>
+                {c.code}
+              </option>
+            ))}
           </select>
         </div>
 

@@ -396,6 +396,7 @@ model Sale {
   location        Location
   purchasePrice   Int?          @map("purchase_price")
   unitSalePrice   Int?          @map("unit_sale_price")
+  discountCode    String?       @map("discount_code") @db.VarChar(50)
   createdAt       DateTime      @default(now()) @map("created_at")
 
   product         Product       @relation(fields: [productId], references: [id])

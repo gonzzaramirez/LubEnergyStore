@@ -3,6 +3,8 @@
 import { Suspense, useState, useEffect, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { getSales, Sale } from "@/lib/api/sales";
+import { getDiscountCodes } from "@/lib/api/discount-code";
+import { DiscountCode } from "@/lib/types";
 import SalesTable from "./components/sales-table";
 import CreateSaleDialog from "./components/create-sale-dialog";
 import { Plus } from "lucide-react";
@@ -32,6 +34,9 @@ function VentasPage() {
 
   const [isDialogOpen, setIsDialogOpen] = useState(false);
 
+  const [discountCodes, setDiscountCodes] = useState<DiscountCode[]>([]);
+  const [discountCodeFilter, setDiscountCodeFilter] = useState("");
+
   const updateURL = useCallback(
     (params: Record<string, string | undefined>) => {
       const next = new URLSearchParams(searchParams.toString());
@@ -58,6 +63,7 @@ function VentasPage() {
         20,
         startDate || undefined,
         endDate || undefined,
+        discountCodeFilter || undefined,
       );
       setSales(response.data);
       setTotalPages(response.totalPages);
@@ -70,7 +76,13 @@ function VentasPage() {
 
   useEffect(() => {
     fetchSales();
-  }, [currentPage, startDate, endDate]);
+  }, [currentPage, startDate, endDate, discountCodeFilter]);
+
+  useEffect(() => {
+    getDiscountCodes()
+      .then((data) => setDiscountCodes(data))
+      .catch(() => {});
+  }, []);
 
   const handleSaleCreated = () => {
     goToPage(1);
@@ -123,11 +135,31 @@ function VentasPage() {
             className="px-3 py-2 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-black"
           />
         </div>
+        <div className="flex flex-col gap-1 w-full md:w-auto">
+          <label className="text-sm font-medium text-slate-700">Cupón</label>
+          <select
+            value={discountCodeFilter}
+            onChange={(e) => {
+              setDiscountCodeFilter(e.target.value);
+              updateURL({ page: undefined });
+            }}
+            className="px-3 py-2 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-black text-sm"
+          >
+            <option value="">Todos</option>
+            <option value="__none__">Sin cupón</option>
+            {discountCodes.map((c) => (
+              <option key={c.id} value={c.code}>
+                {c.code}
+              </option>
+            ))}
+          </select>
+        </div>
         <div className="w-full md:w-auto flex items-center justify-between gap-2">
           <button
             onClick={() => {
               setStartDate("");
               setEndDate("");
+              setDiscountCodeFilter("");
               updateURL({ startDate: undefined, endDate: undefined, page: undefined });
             }}
             className="text-sm text-slate-500 hover:text-black underline"

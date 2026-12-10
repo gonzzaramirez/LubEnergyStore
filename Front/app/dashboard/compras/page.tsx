@@ -6,7 +6,7 @@ import { getPurchases, PurchaseOrder } from "@/lib/api/purchases";
 import { formatPrice } from "@/lib/products";
 import { format } from "date-fns";
 import { es } from "date-fns/locale";
-import { Plus, Loader2 } from "lucide-react";
+import { Plus, Loader2, Upload } from "lucide-react";
 
 const STATUS_LABELS: Record<string, string> = {
   PENDING: "Pendiente",
@@ -50,13 +50,22 @@ export default function ComprasPage() {
             Gestiona las compras a proveedores
           </p>
         </div>
-        <Link
-          href="/dashboard/compras/nueva"
-          className="flex items-center gap-2 px-4 py-2 bg-black text-white rounded-md hover:bg-slate-800 transition-colors text-sm"
-        >
-          <Plus className="w-4 h-4" />
-          Nueva Orden
-        </Link>
+        <div className="flex gap-2">
+          <Link
+            href="/dashboard/compras/cargar-factura"
+            className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50 transition-colors text-sm"
+          >
+            <Upload className="w-4 h-4" />
+            Cargar factura
+          </Link>
+          <Link
+            href="/dashboard/compras/nueva"
+            className="flex items-center gap-2 px-4 py-2 bg-black text-white rounded-md hover:bg-slate-800 transition-colors text-sm"
+          >
+            <Plus className="w-4 h-4" />
+            Nueva Orden
+          </Link>
+        </div>
       </div>
 
       {/* Filter */}

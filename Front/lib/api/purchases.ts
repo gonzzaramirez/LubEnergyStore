@@ -115,6 +115,52 @@ export async function receivePurchase(id: string): Promise<PurchaseOrder> {
   return response.json();
 }
 
+export interface InvoiceExtractionLine {
+  description: string;
+  quantity: number;
+  unitPurchasePrice: number;
+  subtotal: number | null;
+}
+
+export interface InvoiceExtractionResult {
+  source: "pdf-text" | "ocr";
+  confidence: number;
+  pageCount: number;
+  warnings: string[];
+  invoiceNumber?: string;
+  invoiceDate?: string;
+  lines: InvoiceExtractionLine[];
+  rawText: string;
+}
+
+/**
+ * Sube un PDF o foto de factura y devuelve los renglones detectados.
+ * No persiste nada: la revisión y confirmación ocurren en la pantalla.
+ */
+export async function extractInvoice(file: File): Promise<InvoiceExtractionResult> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await fetch(`${API_URL}/purchases/extract-invoice`, {
+    method: "POST",
+    credentials: "include",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    let message = "No se pudo leer la factura";
+    try {
+      const body = await response.json();
+      if (body?.message) message = Array.isArray(body.message) ? body.message[0] : body.message;
+    } catch {
+      // se mantiene el mensaje genérico
+    }
+    throw new Error(message);
+  }
+
+  return response.json();
+}
+
 export async function cancelPurchase(id: string): Promise<PurchaseOrder> {
   const response = await fetch(`${API_URL}/purchases/${id}/cancel`, {
     method: "PATCH",

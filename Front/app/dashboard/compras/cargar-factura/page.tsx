@@ -14,6 +14,7 @@ import { getSuppliers } from "@/lib/api/suppliers";
 import { getProducts } from "@/lib/api/product";
 import type { Supplier, Product } from "@/lib/types";
 import { suggestProduct, suggestFlavor, findSupplierInText } from "@/lib/invoice-matching";
+import { composeInvoiceNotes } from "@/lib/invoice-notes";
 import { toast } from "sonner";
 import {
   Loader2,
@@ -138,11 +139,9 @@ export default function CargarFacturaPage() {
         }
       }
 
-      const notesParts: string[] = [];
-      if (result.invoiceNumber) notesParts.push(`Factura ${result.invoiceNumber}`);
-      if (result.invoiceDate) notesParts.push(`del ${result.invoiceDate}`);
-      notesParts.push(`cargada desde ${file.name}`);
-      setNotes(notesParts.join(" "));
+      // El número y la fecha se componen en las notas recién al confirmar,
+      // usando los valores vigentes de los campos (B1: nunca descartar lo editado).
+      setNotes(`Cargada desde ${file.name}`);
 
       if (reviewLines.length > 0) {
         toast.success(
@@ -188,7 +187,7 @@ export default function CargarFacturaPage() {
     setLines(
       lines.map((line, i) =>
         i === idx
-          ? { ...line, productId: undefined, flavorId: undefined, flavorName: undefined, productName: line.rawDescription, suggested: false }
+          ? { ...line, productId: undefined, flavorId: undefined, flavorName: undefined, productName: line.rawDescription, suggested: false, unitSalePrice: undefined }
           : line,
       ),
     );
@@ -229,6 +228,10 @@ export default function CargarFacturaPage() {
       toast.error("La cantidad de cada renglón debe ser al menos 1");
       return;
     }
+    if (lines.some((l) => !(l.unitPurchasePrice > 0))) {
+      toast.error("Cargá el precio de compra en cada renglón (no puede quedar en 0: se guardaría como costo)");
+      return;
+    }
     const missingFlavor = lines.some((l) => {
       const product = l.productId ? getProductById(l.productId) : undefined;
       return product?.flavors?.some((f) => f.isActive) && !l.flavorId;
@@ -251,7 +254,7 @@ export default function CargarFacturaPage() {
       }));
       const po = await createPurchase({
         supplierId,
-        notes: notes || undefined,
+        notes: composeInvoiceNotes(invoiceNumber, invoiceDate, notes) || undefined,
         lines: payloadLines,
       });
       await receivePurchase(po.id);

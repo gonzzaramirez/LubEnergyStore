@@ -88,6 +88,18 @@ describe('invoice-parser', () => {
       expect(result[0].description).toContain('sintetico premium');
     });
 
+    it('tolera el signo $ como token suelto entre los números', () => {
+      expect(parseInvoiceLines(['ACEITE SHELL 2 $ 1500 $ 3000'])).toEqual([
+        { description: 'ACEITE SHELL', quantity: 2, unitPurchasePrice: 1500, subtotal: 3000 },
+      ]);
+    });
+
+    it('rechaza cantidad o precio en cero y cantidad decimal', () => {
+      expect(parseInvoiceLines(['ACEITE SHELL 0 1500 0'])).toEqual([]);
+      expect(parseInvoiceLines(['ACEITE SHELL 2 0 0'])).toEqual([]);
+      expect(parseInvoiceLines(['ACEITE SHELL 2,5 1500 3750'])).toEqual([]);
+    });
+
     it('devuelve vacío si ningún renglón cumple el patrón', () => {
       expect(parseInvoiceLines(['', '   ', 'sin numeros aca'])).toEqual([]);
     });

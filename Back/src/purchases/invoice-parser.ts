@@ -106,13 +106,20 @@ export function parseInvoiceLines(rawLines: string[]): ParsedInvoiceLine[] {
 
     const tokens = line.split(/\s+/);
 
-    // Cantidad de tokens numéricos al final de la línea.
+    // Cantidad de tokens numéricos al final de la línea. Se tolera el "$"
+    // como token suelto entre números (p. ej. "2 $ 1500 $ 3000").
     let trailing = 0;
-    while (trailing < tokens.length && NUMERIC_TOKEN.test(tokens[tokens.length - 1 - trailing])) {
+    while (trailing < tokens.length) {
+      const token = tokens[tokens.length - 1 - trailing];
+      if (!NUMERIC_TOKEN.test(token) && token !== '$') break;
       trailing++;
     }
 
-    if (trailing < 2) {
+    const numericTokens = tokens
+      .slice(tokens.length - trailing)
+      .filter((t) => t !== '$');
+
+    if (numericTokens.length < 2) {
       // Posible continuación de la descripción anterior (empieza en minúscula).
       if (rows.length > 0 && /^[a-záéíóúñü]/.test(line)) {
         rows[rows.length - 1].description += ` ${line}`;
@@ -120,9 +127,9 @@ export function parseInvoiceLines(rawLines: string[]): ParsedInvoiceLine[] {
       continue;
     }
 
-    const take = Math.min(trailing, 3);
-    const numberTokens = tokens.slice(tokens.length - take);
-    const description = tokens.slice(0, tokens.length - take).join(' ').trim();
+    const take = Math.min(numericTokens.length, 3);
+    const numberTokens = numericTokens.slice(numericTokens.length - take);
+    const description = tokens.slice(0, tokens.length - trailing).join(' ').trim();
 
     if (description.length < 3 || SKIP_DESCRIPTION.test(description)) continue;
 

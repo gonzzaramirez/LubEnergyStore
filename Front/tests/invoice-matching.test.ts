@@ -58,6 +58,35 @@ describe("suggestFlavor", () => {
   });
 });
 
+describe("sendas del verificador (borde)", () => {
+  it("suggestProduct: umbral inclusivo en 0.5 y empate conserva el primero", () => {
+    assert.equal(suggestProduct("ALPHA BETA", [{ id: "x", name: "ALPHA GAMMA" }])?.product.id, "x");
+    assert.equal(suggestProduct("ALPHA BETA DELTA", [{ id: "x", name: "ALPHA GAMMA" }]), null);
+    const tied = [
+      { id: "first", name: "Aceite Shell" },
+      { id: "second", name: "Aceite Shell" },
+    ];
+    assert.equal(suggestProduct("ACEITE SHELL 4L", tied)?.product.id, "first");
+  });
+
+  it("suggestFlavor: gana el match de tokens más largo; parcial no matchea", () => {
+    const flavors = [
+      { id: "v1", name: "Vainilla" },
+      { id: "v2", name: "Vainilla Francesa" },
+    ];
+    assert.equal(suggestFlavor("CREATINA VAINILLA FRANCESA 500G", flavors)?.id, "v2");
+    assert.equal(suggestFlavor("CREATINA VAINILLA EXTRA 500G", flavors)?.id, "v1");
+  });
+
+  it("findSupplierInText: gana el nombre más largo", () => {
+    const suppliers = [
+      { id: "s1", name: "Shell" },
+      { id: "s2", name: "Shell Argentina SA" },
+    ];
+    assert.equal(findSupplierInText("SHELL ARGENTINA SA CUIT", suppliers)?.id, "s2");
+  });
+});
+
 describe("findSupplierInText", () => {
   it("encuentra el proveedor cuyo nombre aparece en el texto", () => {
     const suppliers = [

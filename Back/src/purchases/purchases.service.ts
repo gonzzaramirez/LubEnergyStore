@@ -53,6 +53,7 @@ export class PurchasesService {
               quantity: line.quantity,
               remaining: line.quantity,
               unitPurchasePrice: line.unitPurchasePrice,
+              unitSalePrice: line.unitSalePrice ?? null,
             })),
           },
         },
@@ -134,7 +135,11 @@ export class PurchasesService {
     return this.prisma.$transaction(async (tx) => {
       for (const line of order.lines) {
         if (line.productId) {
-          const updateData: any = { stockQuantity: { increment: line.quantity } };
+          const updateData: any = {
+            stockQuantity: { increment: line.quantity },
+            // La factura manda el costo: queda como precio de compra vigente
+            purchasePrice: line.unitPurchasePrice,
+          };
 
           // If a unitSalePrice was set on this line, update the product's sale price too
           if (line.unitSalePrice != null) {
@@ -149,7 +154,10 @@ export class PurchasesService {
         if (line.flavorId) {
           await tx.productFlavor.update({
             where: { id: line.flavorId },
-            data: { stockQuantity: { increment: line.quantity } },
+            data: {
+              stockQuantity: { increment: line.quantity },
+              purchasePrice: line.unitPurchasePrice,
+            },
           });
         }
       }

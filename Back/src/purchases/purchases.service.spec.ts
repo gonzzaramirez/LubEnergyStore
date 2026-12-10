@@ -89,6 +89,26 @@ describe('PurchasesService', () => {
       expect(result.totalAmount).toBe(6500);
     });
 
+    it('should persist unitSalePrice on created lines when provided', async () => {
+      const dto = {
+        supplierId: 'sup-1',
+        lines: [
+          { productId: 'prod-1', productName: 'Product A', quantity: 2, unitPurchasePrice: 1000, unitSalePrice: 2500 },
+        ],
+      };
+
+      mockPrisma.supplier.findUnique.mockResolvedValue({ id: 'sup-1', isActive: true });
+
+      const tx = createTx();
+      tx.purchaseOrder.create.mockResolvedValue({ id: 'po-1', lines: [] });
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+
+      await service.create(dto);
+
+      const createArg = tx.purchaseOrder.create.mock.calls[0][0];
+      expect(createArg.data.lines.create[0].unitSalePrice).toBe(2500);
+    });
+
     it('should throw BadRequestException when supplier not found', async () => {
       mockPrisma.supplier.findUnique.mockResolvedValue(null);
 
@@ -204,7 +224,7 @@ describe('PurchasesService', () => {
 
       expect(tx.product.update).toHaveBeenCalledWith({
         where: { id: 'prod-1' },
-        data: { stockQuantity: { increment: 5 } },
+        data: { stockQuantity: { increment: 5 }, purchasePrice: 1000 },
       });
       expect(tx.purchaseOrder.update).toHaveBeenCalledWith({
         where: { id: 'po-1' },
@@ -236,7 +256,7 @@ describe('PurchasesService', () => {
 
       expect(tx.product.update).toHaveBeenCalledWith({
         where: { id: 'prod-1' },
-        data: { stockQuantity: { increment: 10 }, price: 1500 },
+        data: { stockQuantity: { increment: 10 }, price: 1500, purchasePrice: 500 },
       });
     });
 
@@ -259,11 +279,33 @@ describe('PurchasesService', () => {
 
       expect(tx.product.update).toHaveBeenCalledWith({
         where: { id: 'prod-1' },
-        data: { stockQuantity: { increment: 10 } },
+        data: { stockQuantity: { increment: 10 }, purchasePrice: 500 },
       });
-      // price should NOT be in the update — only stockQuantity
+      // price should NOT be in the update — only stockQuantity and purchasePrice
       const updateArg = tx.product.update.mock.calls[0][0];
       expect(updateArg.data.price).toBeUndefined();
+    });
+
+    it('should update ProductFlavor purchasePrice and stock when flavorId is set', async () => {
+      const po = {
+        id: 'po-1',
+        status: 'PENDING',
+        lines: [
+          { id: 'line-1', productId: 'prod-1', flavorId: 'flav-1', quantity: 4, unitPurchasePrice: 800, unitSalePrice: null, remaining: 0 },
+        ],
+      };
+      mockPrisma.purchaseOrder.findUnique.mockResolvedValue(po);
+
+      const tx = createTx();
+      tx.purchaseOrder.update.mockResolvedValue({ ...po, status: 'RECEIVED' });
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+
+      await service.receive('po-1');
+
+      expect(tx.productFlavor.update).toHaveBeenCalledWith({
+        where: { id: 'flav-1' },
+        data: { stockQuantity: { increment: 4 }, purchasePrice: 800 },
+      });
     });
 
     it('should throw BadRequestException when PO is not PENDING', async () => {

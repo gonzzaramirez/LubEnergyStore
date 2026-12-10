@@ -1,0 +1,292 @@
+import {
+  Injectable,
+  BadRequestException,
+  Logger,
+  OnModuleDestroy,
+} from '@nestjs/common';
+import { join } from 'path';
+import { tmpdir } from 'os';
+import { pathToFileURL } from 'url';
+import { createWorker } from 'tesseract.js';
+import {
+  TextItem,
+  groupTextItemsIntoLines,
+  parseInvoiceLines,
+  extractInvoiceMeta,
+  ParsedInvoiceLine,
+} from './invoice-parser';
+
+export interface InvoiceExtractionResult {
+  source: 'pdf-text' | 'ocr';
+  confidence: number; // 0-100 orientativo
+  pageCount: number;
+  warnings: string[];
+  invoiceNumber?: string;
+  invoiceDate?: string;
+  lines: ParsedInvoiceLine[];
+  rawText: string;
+}
+
+const MAX_TEXT_PAGES = 10;
+const MAX_OCR_PAGES = 5;
+const OCR_RENDER_SCALE = 2.2;
+
+@Injectable()
+export class InvoiceExtractionService implements OnModuleDestroy {
+  private readonly logger = new Logger(InvoiceExtractionService.name);
+  private workerPromise: Promise<any> | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
+  private pdfjsModule: any = null;
+  private standardFontDataUrl: string | null = null;
+
+  async onModuleDestroy() {
+    if (this.workerPromise) {
+      try {
+        const worker = await this.workerPromise;
+        await worker.terminate();
+      } catch {
+        // nada que limpiar
+      }
+      this.workerPromise = null;
+    }
+  }
+
+  async extract(file: {
+    buffer: Buffer;
+    mimetype: string;
+    originalname: string;
+  }): Promise<InvoiceExtractionResult> {
+    const isPdf =
+      file.mimetype === 'application/pdf' ||
+      file.buffer.subarray(0, 4).toString() === '%PDF';
+    const isImage =
+      file.mimetype.startsWith('image/') ||
+      /\.(png|jpe?g|webp)$/i.test(file.originalname || '');
+
+    if (!isPdf && !isImage) {
+      throw new BadRequestException(
+        'Formato no soportado: subí un PDF o una foto (JPG, PNG o WEBP).',
+      );
+    }
+
+    if (isPdf) {
+      return this.extractFromPdf(file.buffer);
+    }
+    return this.extractFromImage(file.buffer);
+  }
+
+  private async extractFromPdf(
+    buffer: Buffer,
+  ): Promise<InvoiceExtractionResult> {
+    const pdfjs = await this.loadPdfjs();
+    let doc: any;
+    try {
+      doc = await pdfjs.getDocument({
+        data: new Uint8Array(buffer),
+        isEvalSupported: false,
+        ...(this.standardFontDataUrl
+          ? { standardFontDataUrl: this.standardFontDataUrl }
+          : {}),
+      }).promise;
+    } catch {
+      throw new BadRequestException('No se pudo leer el PDF. ¿Está dañado o protegido con contraseña?');
+    }
+
+    try {
+      const pageCount: number = doc.numPages;
+      const items: TextItem[] = [];
+      const pagesToRead = Math.min(pageCount, MAX_TEXT_PAGES);
+
+      for (let p = 1; p <= pagesToRead; p++) {
+        const page = await doc.getPage(p);
+        const content = await page.getTextContent();
+        for (const item of content.items) {
+          if (typeof item.str === 'string' && item.str.trim() !== '') {
+            items.push({
+              text: item.str,
+              x: item.transform[4] ?? 0,
+              y: item.transform[5] ?? 0,
+              page: p,
+            });
+          }
+        }
+        page.cleanup?.();
+      }
+
+      let lines = groupTextItemsIntoLines(items);
+      let parsed = parseInvoiceLines(lines);
+      const warnings: string[] = [];
+      let source: 'pdf-text' | 'ocr' = 'pdf-text';
+      let confidence = 90;
+
+      if (pageCount > MAX_TEXT_PAGES) {
+        warnings.push(`Se procesaron las primeras ${MAX_TEXT_PAGES} páginas.`);
+      }
+
+      if (parsed.length === 0 && pageCount <= MAX_OCR_PAGES) {
+        // PDF escaneado sin capa de texto: renderizar páginas y OCR.
+        const ocr = await this.ocrPdfPages(doc, Math.min(pageCount, MAX_OCR_PAGES));
+        if (ocr.text.trim()) {
+          lines = [...lines, ...ocr.lines];
+          parsed = parseInvoiceLines(lines);
+          source = 'ocr';
+          confidence = Math.round(ocr.confidence);
+          warnings.push('El PDF no tenía texto legible: se aplicó OCR a las páginas.');
+        }
+      }
+
+      if (parsed.length === 0) {
+        warnings.push(
+          'No se detectaron renglones con números (descripción, cantidad, precio). Revisá el texto extraído y cargá las líneas a mano.',
+        );
+        if (source === 'pdf-text') confidence = 50;
+      }
+
+      const meta = extractInvoiceMeta(lines);
+      return {
+        source,
+        confidence,
+        pageCount,
+        warnings,
+        invoiceNumber: meta.invoiceNumber,
+        invoiceDate: meta.invoiceDate,
+        lines: parsed,
+        rawText: lines.join('\n').slice(0, 10000),
+      };
+    } finally {
+      await doc.destroy?.().catch(() => undefined);
+    }
+  }
+
+  private async ocrPdfPages(
+    doc: any,
+    maxPages: number,
+  ): Promise<{ text: string; lines: string[]; confidence: number }> {
+    const { createCanvas } = await import('@napi-rs/canvas');
+    const allLines: string[] = [];
+    const confidences: number[] = [];
+
+    for (let p = 1; p <= maxPages; p++) {
+      const page = await doc.getPage(p);
+      const viewport = page.getViewport({ scale: OCR_RENDER_SCALE });
+      const canvas = createCanvas(
+        Math.ceil(viewport.width),
+        Math.ceil(viewport.height),
+      );
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      page.cleanup?.();
+
+      const png = canvas.toBuffer('image/png');
+      const result = await this.recognize(png);
+      confidences.push(result.confidence);
+      allLines.push(
+        ...result.text
+          .split('\n')
+          .map((l: string) => l.trim())
+          .filter(Boolean),
+      );
+    }
+
+    return {
+      text: allLines.join('\n'),
+      lines: allLines,
+      confidence: confidences.length
+        ? confidences.reduce((a, b) => a + b, 0) / confidences.length
+        : 0,
+    };
+  }
+
+  private async extractFromImage(
+    buffer: Buffer,
+  ): Promise<InvoiceExtractionResult> {
+    const result = await this.recognize(buffer);
+    const lines = result.text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const parsed = parseInvoiceLines(lines);
+    const meta = extractInvoiceMeta(lines);
+    const warnings: string[] = [];
+
+    if (parsed.length === 0) {
+      warnings.push(
+        'No se detectaron renglones con números (descripción, cantidad, precio). Revisá el texto extraído y cargá las líneas a mano.',
+      );
+    }
+
+    return {
+      source: 'ocr',
+      confidence: Math.round(result.confidence),
+      pageCount: 1,
+      warnings,
+      invoiceNumber: meta.invoiceNumber,
+      invoiceDate: meta.invoiceDate,
+      lines: parsed,
+      rawText: lines.join('\n').slice(0, 10000),
+    };
+  }
+
+  private async loadPdfjs(): Promise<any> {
+    if (this.pdfjsModule) return this.pdfjsModule;
+    const pdfjs: any = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    try {
+      const workerPath = join(
+        process.cwd(),
+        'node_modules',
+        'pdfjs-dist',
+        'legacy',
+        'build',
+        'pdf.worker.mjs',
+      );
+      pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(workerPath).href;
+      const fontsPath = join(
+        process.cwd(),
+        'node_modules',
+        'pdfjs-dist',
+        'standard_fonts',
+      );
+      this.standardFontDataUrl = pathToFileURL(fontsPath).href + '/';
+    } catch {
+      // En Node el build legacy puede operar sin workerSrc.
+    }
+    this.pdfjsModule = pdfjs;
+    return pdfjs;
+  }
+
+  private getWorker(): Promise<any> {
+    if (!this.workerPromise) {
+      this.workerPromise = createWorker(
+        'spa' as any,
+        1 as any,
+        {
+          cachePath: join(tmpdir(), 'lubenergy-ocr'),
+          cacheMethod: 'write',
+          logger: () => undefined,
+        } as any,
+      );
+      this.workerPromise.catch(() => {
+        this.workerPromise = null;
+      });
+    }
+    return this.workerPromise;
+  }
+
+  private async recognize(
+    image: Buffer | Uint8Array,
+  ): Promise<{ text: string; confidence: number }> {
+    const job = this.queue.then(async () => {
+      const worker = await this.getWorker();
+      const { data } = await worker.recognize(image as any);
+      return {
+        text: data.text as string,
+        confidence: (data.confidence as number) ?? 0,
+      };
+    });
+    // Serializar: un solo worker, los jobs van en cola.
+    this.queue = job.catch(() => undefined);
+    return job;
+  }
+}

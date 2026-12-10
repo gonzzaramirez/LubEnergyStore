@@ -1,0 +1,176 @@
+export interface TextItem {
+  text: string;
+  x: number;
+  y: number;
+  page: number;
+}
+
+export interface ParsedInvoiceLine {
+  description: string;
+  quantity: number;
+  unitPurchasePrice: number;
+  subtotal: number | null;
+}
+
+export interface InvoiceMeta {
+  invoiceNumber?: string;
+  invoiceDate?: string; // ISO yyyy-mm-dd
+}
+
+/**
+ * Parsea montos en formato es-AR a pesos enteros.
+ * - "1.500" -> 1500 (punto = miles)
+ * - "1.234,56" -> 1235 (coma = decimal, redondea)
+ * - "1500" -> 1500
+ */
+export function parseAmountToPesos(raw: string): number | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/[$\s]/g, '');
+  if (!/^[\d.,]+$/.test(cleaned)) return null;
+
+  let value: number;
+  if (cleaned.includes(',')) {
+    value = parseFloat(cleaned.replace(/\./g, '').replace(',', '.'));
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+    value = parseInt(cleaned.replace(/\./g, ''), 10);
+  } else {
+    value = parseFloat(cleaned);
+  }
+
+  if (Number.isNaN(value) || value < 0) return null;
+  return Math.round(value);
+}
+
+/**
+ * Agrupa los items de texto de pdf.js en líneas, usando la coordenada Y
+ * (misma página y Y cercano = misma línea), ordenando cada línea por X.
+ */
+export function groupTextItemsIntoLines(items: TextItem[]): string[] {
+  if (items.length === 0) return [];
+
+  const sorted = [...items].sort((a, b) => {
+    if (a.page !== b.page) return a.page - b.page;
+    if (Math.abs(a.y - b.y) > 0.01) return b.y - a.y;
+    return a.x - b.x;
+  });
+
+  const lines: string[] = [];
+  let current: TextItem[] = [sorted[0]];
+
+  const flush = () => {
+    const text = current
+      .sort((a, b) => a.x - b.x)
+      .map((i) => i.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text) lines.push(text);
+  };
+
+  for (let i = 1; i < sorted.length; i++) {
+    const item = sorted[i];
+    const ref = current[0];
+    if (item.page !== ref.page || Math.abs(item.y - ref.y) > 3) {
+      flush();
+      current = [item];
+    } else {
+      current.push(item);
+    }
+  }
+  flush();
+
+  return lines;
+}
+
+const NUMERIC_TOKEN = /^\$?\d[\d.,]*%?$/;
+const SKIP_DESCRIPTION = /^(total|subtotal|iva|saldo|impuesto)/i;
+
+function isIntegerToken(token: string): boolean {
+  return /^\d+$/.test(token);
+}
+
+/**
+ * Parsea los renglones de una factura a partir de líneas de texto.
+ * Formatos soportados (números al final de la línea, formato es-AR):
+ * - "DESCRIPCION cantidad precioUnitario subtotal"
+ * - "DESCRIPCION cantidad precioUnitario"
+ * Es una ayuda previa a la revisión humana: ante la duda devuelve menos
+ * renglones y el operador completa a mano.
+ */
+export function parseInvoiceLines(rawLines: string[]): ParsedInvoiceLine[] {
+  const rows: ParsedInvoiceLine[] = [];
+
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const tokens = line.split(/\s+/);
+
+    // Cantidad de tokens numéricos al final de la línea.
+    let trailing = 0;
+    while (trailing < tokens.length && NUMERIC_TOKEN.test(tokens[tokens.length - 1 - trailing])) {
+      trailing++;
+    }
+
+    if (trailing < 2) {
+      // Posible continuación de la descripción anterior (empieza en minúscula).
+      if (rows.length > 0 && /^[a-záéíóúñü]/.test(line)) {
+        rows[rows.length - 1].description += ` ${line}`;
+      }
+      continue;
+    }
+
+    const take = Math.min(trailing, 3);
+    const numberTokens = tokens.slice(tokens.length - take);
+    const description = tokens.slice(0, tokens.length - take).join(' ').trim();
+
+    if (description.length < 3 || SKIP_DESCRIPTION.test(description)) continue;
+
+    if (take === 3) {
+      const [qtyToken, unitToken, subtotalToken] = numberTokens;
+      if (!isIntegerToken(qtyToken)) continue;
+      const quantity = parseInt(qtyToken, 10);
+      const unitPurchasePrice = parseAmountToPesos(unitToken);
+      const subtotal = parseAmountToPesos(subtotalToken);
+      if (quantity < 1 || unitPurchasePrice == null || unitPurchasePrice <= 0 || subtotal == null) {
+        continue;
+      }
+      rows.push({ description, quantity, unitPurchasePrice, subtotal });
+    } else {
+      const [qtyToken, unitToken] = numberTokens;
+      if (!isIntegerToken(qtyToken)) continue;
+      const quantity = parseInt(qtyToken, 10);
+      const unitPurchasePrice = parseAmountToPesos(unitToken);
+      if (quantity < 1 || unitPurchasePrice == null || unitPurchasePrice <= 0) continue;
+      rows.push({ description, quantity, unitPurchasePrice, subtotal: null });
+    }
+  }
+
+  return rows;
+}
+
+export function extractInvoiceMeta(lines: string[]): InvoiceMeta {
+  const text = lines.join('\n');
+  const meta: InvoiceMeta = {};
+
+  const numberMatch = text.match(
+    /(?:factura|comprobante|fc\.?)\s*[A-Z]?\s*(?:nro\.?|n°|no\.?)?\s*([0-9]{4,5}-[0-9]{6,10}|[0-9]{8,})/i,
+  );
+  if (numberMatch) {
+    meta.invoiceNumber = numberMatch[1];
+  }
+
+  const dateRegex = /(\d{2})[\/-](\d{2})[\/-](\d{4})/;
+  const labeled = text.match(/fecha\s*:?\s*(\d{2})[\/-](\d{2})[\/-](\d{4})/i);
+  const any = labeled ?? text.match(dateRegex);
+  if (any) {
+    const [, dd, mm, yyyy] = any;
+    const day = parseInt(dd, 10);
+    const month = parseInt(mm, 10);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      meta.invoiceDate = `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+    }
+  }
+
+  return meta;
+}

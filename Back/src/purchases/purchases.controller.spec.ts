@@ -1,6 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { BadRequestException } from '@nestjs/common';
 import { PurchasesController } from './purchases.controller';
 import { PurchasesService } from './purchases.service';
+import { InvoiceExtractionService } from './invoice-extraction.service';
 
 describe('PurchasesController', () => {
   let controller: PurchasesController;
@@ -14,11 +16,16 @@ describe('PurchasesController', () => {
     cancel: jest.fn(),
   };
 
+  const mockExtractionService = {
+    extract: jest.fn(),
+  };
+
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [PurchasesController],
       providers: [
         { provide: PurchasesService, useValue: mockService },
+        { provide: InvoiceExtractionService, useValue: mockExtractionService },
       ],
     }).compile();
 
@@ -39,6 +46,22 @@ describe('PurchasesController', () => {
 
       expect(service.create).toHaveBeenCalledWith(dto);
       expect(result.id).toBe('po-1');
+    });
+  });
+
+  describe('extractInvoice', () => {
+    it('should delegate the uploaded file to the extraction service', async () => {
+      const file = { buffer: Buffer.from('%PDF-fake'), mimetype: 'application/pdf', originalname: 'factura.pdf' } as any;
+      mockExtractionService.extract.mockResolvedValue({ source: 'pdf-text', lines: [] });
+
+      const result = await controller.extractInvoice(file);
+
+      expect(mockExtractionService.extract).toHaveBeenCalledWith(file);
+      expect(result.source).toBe('pdf-text');
+    });
+
+    it('should throw BadRequestException when no file is uploaded', () => {
+      expect(() => controller.extractInvoice(undefined)).toThrow(BadRequestException);
     });
   });
 

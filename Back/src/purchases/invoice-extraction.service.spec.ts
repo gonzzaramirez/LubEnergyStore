@@ -87,7 +87,7 @@ describe('InvoiceExtractionService (visión AI de testeo)', () => {
     expect(String(url)).toContain('/chat/completions');
     expect(init.headers.Authorization).toBe('Bearer test-key');
     const body = JSON.parse(init.body);
-    expect(body.model).toBe('deepseek-v4.1-flash');
+    expect(body.model).toBe('muse-ember-1.1-free');
     expect(body.messages[0].content[1].type).toBe('image_url');
     expect(body.messages[0].content[1].image_url.url).toContain('data:image/png;base64,');
   });

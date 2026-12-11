@@ -521,7 +521,7 @@ export class InvoiceExtractionService implements OnModuleDestroy {
   ): Promise<ReturnType<typeof parseVisionExtraction>> {
     const apiKey = process.env.OPENCODE_GO_API_KEY;
     if (!apiKey) return null;
-    const model = process.env.OPENCODE_GO_VISION_MODEL || 'deepseek-v4.1-flash';
+    const model = process.env.OPENCODE_GO_VISION_MODEL || 'muse-ember-1.1-free';
     const base = (
       process.env.OPENCODE_GO_BASE_URL || 'https://opencode.ai/zen/go/v1'
     ).replace(/\/$/, '');

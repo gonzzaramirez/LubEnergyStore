@@ -42,6 +42,7 @@ interface ReviewLine extends PurchaseOrderLineDto {
   // en pantalla por qué un renglón quedó sin vincular).
   matchName?: string;
   matchScore?: number;
+  flavorSuggested?: boolean;
 }
 
 export default function CargarFacturaPage() {
@@ -71,6 +72,7 @@ export default function CargarFacturaPage() {
     purchasePrice: 0,
     categoryId: "",
     defaultSupplierId: "",
+    flavorsText: "",
   });
   const [loadingData, setLoadingData] = useState(true);
   const [fileName, setFileName] = useState("");
@@ -141,13 +143,19 @@ export default function CargarFacturaPage() {
         suggested: Boolean(product),
         matchName: best?.product.name,
         matchScore: best?.score,
+        flavorSuggested: Boolean(flavor),
       };
     });
-    // Los renglones sin vincular van primero: son los que necesitan decisión.
-    return [
-      ...built.filter((l) => !l.productId),
-      ...built.filter((l) => l.productId),
-    ];
+    // Prioridad: sin vincular > vinculado sin variante > completo.
+    const tier = (l: ReviewLine) => {
+      if (!l.productId) return 0;
+      const p = activeProducts.find((pp) => pp.id === l.productId);
+      return p?.flavors?.some((f) => f.isActive) && !l.flavorId ? 1 : 2;
+    };
+    return built
+      .map((l, i) => [l, i] as const)
+      .sort((a, b) => tier(a[0]) - tier(b[0]) || a[1] - b[1])
+      .map(([l]) => l);
   };
 
   const handleFile = async (file: File | undefined) => {
@@ -219,6 +227,7 @@ export default function CargarFacturaPage() {
               productName: product.name,
               flavorId: undefined,
               flavorName: undefined,
+              flavorSuggested: false,
               unitSalePrice: line.unitSalePrice ?? product.price,
             }
           : line,
@@ -276,6 +285,10 @@ export default function CargarFacturaPage() {
 
   const totalAmount = lines.reduce((s, l) => s + l.quantity * l.unitPurchasePrice, 0);
   const unlinkedCount = lines.filter((l) => !l.productId).length;
+  const missingVariantCount = lines.filter((l) => {
+    const p = l.productId ? getProductById(l.productId) : undefined;
+    return Boolean(p?.flavors?.some((f) => f.isActive)) && !l.flavorId;
+  }).length;
 
   const generateSlug = (name: string) =>
     normalizeText(name).replace(/ /g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
@@ -296,6 +309,7 @@ export default function CargarFacturaPage() {
       purchasePrice: line.unitPurchasePrice || 0,
       categoryId: "",
       defaultSupplierId: supplierId || "",
+      flavorsText: "",
     });
     setCreatingForLine(idx);
   };
@@ -313,6 +327,10 @@ export default function CargarFacturaPage() {
     }
     setSavingProduct(true);
     try {
+      const flavorNames = newProduct.flavorsText
+        .split("\n")
+        .map((n) => n.trim())
+        .filter(Boolean);
       const created = await createProduct({
         name: newProduct.name.trim(),
         slug: newProduct.slug.trim(),
@@ -323,9 +341,19 @@ export default function CargarFacturaPage() {
         categoryId: newProduct.categoryId ? Number(newProduct.categoryId) : undefined,
         defaultSupplierId: newProduct.defaultSupplierId || undefined,
         stockQuantity: 0,
+        flavors: flavorNames.length
+          ? flavorNames.map((name) => ({ name, stockQuantity: 0 }))
+          : undefined,
       });
       setProducts((prev) => [created, ...prev]);
       const idx = creatingForLine;
+      const createdFlavor =
+        created.flavors?.length
+          ? suggestFlavor(
+              lines[idx]?.rawDescription || "",
+              created.flavors.filter((f) => f.isActive !== false),
+            )
+          : null;
       setLines((prev) =>
         prev.map((line, i) =>
           i === idx
@@ -333,6 +361,9 @@ export default function CargarFacturaPage() {
                 ...line,
                 productId: created.id,
                 productName: created.name,
+                flavorId: createdFlavor?.id,
+                flavorName: createdFlavor?.name,
+                flavorSuggested: Boolean(createdFlavor),
                 unitSalePrice: line.unitSalePrice ?? created.price,
                 suggested: false,
                 matchName: undefined,
@@ -571,13 +602,22 @@ export default function CargarFacturaPage() {
             </p>
           )}
 
-          {unlinkedCount > 0 && (
+          {(unlinkedCount > 0 || missingVariantCount > 0) && (
             <div className="flex items-center gap-2 bg-red-50 border border-red-200 rounded-md p-3 text-sm text-red-700">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>
-                <strong>{unlinkedCount} renglón(es) sin vincular</strong> — aparecen
-                primero, en rojo. Buscá el producto en el stock o creá uno nuevo desde
-                el mismo renglón.
+                {unlinkedCount > 0 && (
+                  <>
+                    <strong>{unlinkedCount} renglón(es) sin vincular</strong> — buscá el
+                    producto en el stock o creá uno nuevo desde el mismo renglón.{" "}
+                  </>
+                )}
+                {missingVariantCount > 0 && (
+                  <>
+                    <strong>{missingVariantCount} renglón(es) sin variante</strong> —
+                    elegí la variante del producto para poder confirmar.
+                  </>
+                )}
               </span>
             </div>
           )}
@@ -585,6 +625,8 @@ export default function CargarFacturaPage() {
           {lines.map((line, idx) => {
             const selectedProduct = line.productId ? getProductById(line.productId) : undefined;
             const hasFlavors = Boolean(selectedProduct?.flavors?.some((f) => f.isActive));
+            const needsVariant = hasFlavors && !line.flavorId;
+            const incomplete = !line.productId || needsVariant;
             const searchTerm = (productSearch[idx] || "").toLowerCase();
             const filteredProducts = activeProducts.filter(
               (p) =>
@@ -597,7 +639,7 @@ export default function CargarFacturaPage() {
               <div
                 key={idx}
                 className={`flex flex-col gap-3 border-b pb-4 last:border-0 ${
-                  !line.productId
+                  incomplete
                     ? "border-red-300 bg-red-50/60 rounded-md p-3"
                     : "border-slate-100"
                 }`}
@@ -659,6 +701,11 @@ export default function CargarFacturaPage() {
                                   {p.category.name}
                                 </span>
                               )}
+                              {p.flavors?.length ? (
+                                <span className="text-[10px] uppercase tracking-wider text-purple-700 bg-purple-100 px-1.5 py-0.5 rounded shrink-0">
+                                  {p.flavors.length} variantes
+                                </span>
+                              ) : null}
                               <span className="text-slate-500 text-xs font-semibold shrink-0 tabular-nums">
                                 ${p.price.toLocaleString("es-AR")}
                               </span>
@@ -671,14 +718,22 @@ export default function CargarFacturaPage() {
 
                   {hasFlavors && (
                     <div className="w-44 space-y-1">
-                      <label className="text-xs text-slate-500 font-medium">Variante *</label>
+                      <label
+                        className={`text-xs font-medium ${
+                          needsVariant ? "text-red-600" : "text-slate-500"
+                        }`}
+                      >
+                        {needsVariant ? "Variante * — falta elegir" : "Variante *"}
+                      </label>
                       <select
                         value={line.flavorId || ""}
                         onChange={(e) => {
                           const flavor = selectedProduct!.flavors!.find((f) => f.id === e.target.value);
-                          updateLine(idx, { flavorId: e.target.value || undefined, flavorName: flavor?.name || undefined });
+                          updateLine(idx, { flavorId: e.target.value || undefined, flavorName: flavor?.name || undefined, flavorSuggested: false });
                         }}
-                        className={inputClass}
+                        className={`${inputClass} ${
+                          needsVariant ? "border-red-400 bg-red-50" : ""
+                        }`}
                         required
                       >
                         <option value="">Elegí variante...</option>
@@ -743,6 +798,18 @@ export default function CargarFacturaPage() {
                       — confirmá que sea este
                     </span>
                   )}
+                  {needsVariant && (
+                    <span className="text-red-600 font-medium">
+                      Falta elegir la variante de «{selectedProduct?.name}»
+                    </span>
+                  )}
+                  {line.productId &&
+                    line.flavorSuggested &&
+                    line.flavorName && (
+                      <span className="text-green-600">
+                        Variante sugerida por la descripción: {line.flavorName}
+                      </span>
+                    )}
                   {!line.productId && (
                     <div className="flex flex-col gap-1.5 text-red-700">
                       <span>
@@ -882,6 +949,24 @@ export default function CargarFacturaPage() {
                 rows={2}
                 required
               />
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-sm font-medium text-slate-700">
+                Variantes (una por línea, opcional)
+              </label>
+              <textarea
+                value={newProduct.flavorsText}
+                onChange={(e) =>
+                  setNewProduct({ ...newProduct, flavorsText: e.target.value })
+                }
+                className={inputClass}
+                rows={3}
+                placeholder={"Vainilla\nChocolate\nSin sabor"}
+              />
+              <p className="text-xs text-slate-400">
+                Si la descripción de la factura menciona una, queda elegida al crear.
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-4">

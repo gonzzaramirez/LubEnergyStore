@@ -133,16 +133,29 @@ export class PurchasesService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      // Claim atómico: solo la primera recepción concurrente pasa de PENDING.
+      // updateMany con filtro de estado bloquea la fila; la segunda ve count=0.
+      const claimed = await tx.purchaseOrder.updateMany({
+        where: { id, status: 'PENDING' },
+        data: { status: 'RECEIVED', receivedAt: new Date() },
+      });
+      if (claimed.count === 0) {
+        throw new BadRequestException(
+          `Solo se pueden recibir órdenes pendientes. Estado actual: ${order.status}`,
+        );
+      }
+
       for (const line of order.lines) {
         if (line.productId) {
-          const updateData: any = {
-            stockQuantity: { increment: line.quantity },
-            // La factura manda el costo: queda como precio de compra vigente
-            purchasePrice: line.unitPurchasePrice,
-          };
+          const updateData: any = { stockQuantity: { increment: line.quantity } };
+
+          // La factura manda el costo, pero un 0 nunca pisa el costo vigente.
+          if (line.unitPurchasePrice > 0) {
+            updateData.purchasePrice = line.unitPurchasePrice;
+          }
 
           // If a unitSalePrice was set on this line, update the product's sale price too
-          if (line.unitSalePrice != null) {
+          if (line.unitSalePrice != null && line.unitSalePrice > 0) {
             updateData.price = line.unitSalePrice;
           }
 
@@ -152,23 +165,20 @@ export class PurchasesService {
           });
         }
         if (line.flavorId) {
+          const flavorData: any = { stockQuantity: { increment: line.quantity } };
+          if (line.unitPurchasePrice > 0) {
+            flavorData.purchasePrice = line.unitPurchasePrice;
+          }
           await tx.productFlavor.update({
             where: { id: line.flavorId },
-            data: {
-              stockQuantity: { increment: line.quantity },
-              purchasePrice: line.unitPurchasePrice,
-            },
+            data: flavorData,
           });
         }
       }
 
       // remaining is already set to quantity on create — no update needed
-      return tx.purchaseOrder.update({
+      return tx.purchaseOrder.findUnique({
         where: { id },
-        data: {
-          status: 'RECEIVED',
-          receivedAt: new Date(),
-        },
         include: {
           supplier: true,
           lines: {

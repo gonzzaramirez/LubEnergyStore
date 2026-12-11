@@ -36,6 +36,7 @@ export class InvoiceExtractionService implements OnModuleDestroy {
   private readonly logger = new Logger(InvoiceExtractionService.name);
   private workerPromise: Promise<any> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
+  private pendingOcrJobs = 0;
   private pdfjsModule: any = null;
   private standardFontDataUrl: string | null = null;
 
@@ -126,6 +127,7 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       if (parsed.length === 0 && pageCount <= MAX_OCR_PAGES) {
         // PDF escaneado sin capa de texto: renderizar páginas y OCR.
         const ocr = await this.ocrPdfPages(doc, Math.min(pageCount, MAX_OCR_PAGES));
+        warnings.push(...ocr.warnings);
         if (ocr.text.trim()) {
           lines = [...lines, ...ocr.lines];
           parsed = parseInvoiceLines(lines);
@@ -161,14 +163,21 @@ export class InvoiceExtractionService implements OnModuleDestroy {
   private async ocrPdfPages(
     doc: any,
     maxPages: number,
-  ): Promise<{ text: string; lines: string[]; confidence: number }> {
+  ): Promise<{ text: string; lines: string[]; confidence: number; warnings: string[] }> {
     const { createCanvas } = await import('@napi-rs/canvas');
     const allLines: string[] = [];
     const confidences: number[] = [];
+    const warnings: string[] = [];
 
     for (let p = 1; p <= maxPages; p++) {
       const page = await doc.getPage(p);
       const viewport = page.getViewport({ scale: OCR_RENDER_SCALE });
+      // Cota de píxeles renderizados: el page box lo controla el documento.
+      if (viewport.width * viewport.height > 25_000_000) {
+        warnings.push(`Se omitió el OCR de la página ${p} por tamaño excesivo.`);
+        page.cleanup?.();
+        continue;
+      }
       const canvas = createCanvas(
         Math.ceil(viewport.width),
         Math.ceil(viewport.height),
@@ -196,6 +205,7 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       confidence: confidences.length
         ? confidences.reduce((a, b) => a + b, 0) / confidences.length
         : 0,
+      warnings,
     };
   }
 
@@ -277,6 +287,12 @@ export class InvoiceExtractionService implements OnModuleDestroy {
   private async recognize(
     image: Buffer | Uint8Array,
   ): Promise<{ text: string; confidence: number }> {
+    if (this.pendingOcrJobs >= 3) {
+      throw new BadRequestException(
+        'El lector de facturas está ocupado: reintentá en unos segundos.',
+      );
+    }
+    this.pendingOcrJobs++;
     const job = this.queue.then(async () => {
       const worker = await this.getWorker();
       const { data } = await worker.recognize(image as any);
@@ -285,7 +301,11 @@ export class InvoiceExtractionService implements OnModuleDestroy {
         confidence: (data.confidence as number) ?? 0,
       };
     });
-    // Serializar: un solo worker, los jobs van en cola.
+    const decrement = () => {
+      this.pendingOcrJobs--;
+    };
+    job.then(decrement, decrement);
+    // Serializar: un solo worker, los jobs van en cola (acotada).
     this.queue = job.catch(() => undefined);
     return job;
   }

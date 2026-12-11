@@ -44,6 +44,9 @@ export default function CargarFacturaPage() {
   const [lines, setLines] = useState<ReviewLine[]>([]);
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
+  // Si la orden ya se creó pero la recepción falló, el reintento reanuda solo
+  // la recepción: nunca se crea una segunda orden.
+  const [createdPoId, setCreatedPoId] = useState<string | null>(null);
   const [loadingData, setLoadingData] = useState(true);
   const [fileName, setFileName] = useState("");
   const [extraction, setExtraction] = useState<InvoiceExtractionResult | null>(null);
@@ -113,6 +116,7 @@ export default function CargarFacturaPage() {
       return;
     }
     setFileName(file.name);
+    setCreatedPoId(null);
     setExtracting(true);
     setExtraction(null);
     try {
@@ -242,6 +246,7 @@ export default function CargarFacturaPage() {
     }
 
     setSaving(true);
+    let poId = createdPoId;
     try {
       const payloadLines: PurchaseOrderLineDto[] = lines.map((l) => ({
         productId: l.productId,
@@ -252,17 +257,23 @@ export default function CargarFacturaPage() {
         unitPurchasePrice: Number(l.unitPurchasePrice),
         unitSalePrice: l.unitSalePrice,
       }));
-      const po = await createPurchase({
-        supplierId,
-        notes: composeInvoiceNotes(invoiceNumber, invoiceDate, notes) || undefined,
-        lines: payloadLines,
-      });
-      await receivePurchase(po.id);
+      if (!poId) {
+        const po = await createPurchase({
+          supplierId,
+          notes: composeInvoiceNotes(invoiceNumber, invoiceDate, notes) || undefined,
+          lines: payloadLines,
+        });
+        poId = po.id;
+        setCreatedPoId(po.id);
+      }
+      await receivePurchase(poId);
       toast.success("Compra registrada: stock y costo actualizados");
-      router.push(`/dashboard/compras/${po.id}`);
+      router.push(`/dashboard/compras/${poId}`);
     } catch {
       toast.error(
-        "No se pudo completar la confirmación. Revisá en Órdenes de Compra si quedó una orden pendiente y recibila desde el detalle.",
+        poId
+          ? "La orden ya se creó y quedó pendiente: tocá de nuevo para reintentar solo la recepción (no se duplica la compra)."
+          : "No se pudo completar la confirmación. Revisá en Órdenes de Compra si quedó una orden pendiente y recibila desde el detalle.",
       );
     } finally {
       setSaving(false);
@@ -603,7 +614,7 @@ export default function CargarFacturaPage() {
           className="w-full px-4 py-3 bg-black text-white rounded-md hover:bg-slate-800 transition-colors text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2"
         >
           {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-          Confirmar compra y sumar al stock
+          {createdPoId ? "Reintentar recepción de la compra" : "Confirmar compra y sumar al stock"}
         </button>
       </form>
     </div>

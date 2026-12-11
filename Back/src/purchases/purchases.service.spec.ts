@@ -15,6 +15,8 @@ describe('PurchasesService', () => {
     purchaseOrder: {
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn(),
     },
   });
 
@@ -217,7 +219,7 @@ describe('PurchasesService', () => {
 
       const tx = createTx();
       const updatedPo = { ...po, status: 'RECEIVED', receivedAt: new Date() };
-      tx.purchaseOrder.update.mockResolvedValue(updatedPo);
+      tx.purchaseOrder.findUnique.mockResolvedValue(updatedPo);
       mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
 
       const result = await service.receive('po-1');
@@ -226,9 +228,12 @@ describe('PurchasesService', () => {
         where: { id: 'prod-1' },
         data: { stockQuantity: { increment: 5 }, purchasePrice: 1000 },
       });
-      expect(tx.purchaseOrder.update).toHaveBeenCalledWith({
-        where: { id: 'po-1' },
+      expect(tx.purchaseOrder.updateMany).toHaveBeenCalledWith({
+        where: { id: 'po-1', status: 'PENDING' },
         data: { status: 'RECEIVED', receivedAt: expect.any(Date) },
+      });
+      expect(tx.purchaseOrder.findUnique).toHaveBeenCalledWith({
+        where: { id: 'po-1' },
         include: {
           supplier: true,
           lines: { include: { product: true, flavor: true } },
@@ -249,7 +254,7 @@ describe('PurchasesService', () => {
 
       const tx = createTx();
       const updatedPo = { ...po, status: 'RECEIVED', receivedAt: new Date() };
-      tx.purchaseOrder.update.mockResolvedValue(updatedPo);
+      tx.purchaseOrder.findUnique.mockResolvedValue(updatedPo);
       mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
 
       await service.receive('po-1');
@@ -272,7 +277,7 @@ describe('PurchasesService', () => {
 
       const tx = createTx();
       const updatedPo = { ...po, status: 'RECEIVED', receivedAt: new Date() };
-      tx.purchaseOrder.update.mockResolvedValue(updatedPo);
+      tx.purchaseOrder.findUnique.mockResolvedValue(updatedPo);
       mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
 
       await service.receive('po-1');
@@ -306,6 +311,46 @@ describe('PurchasesService', () => {
         where: { id: 'flav-1' },
         data: { stockQuantity: { increment: 4 }, purchasePrice: 800 },
       });
+    });
+
+    it('should NOT overwrite purchasePrice/price when line prices are zero', async () => {
+      const po = {
+        id: 'po-1',
+        status: 'PENDING',
+        lines: [
+          { id: 'line-1', productId: 'prod-1', flavorId: 'flav-1', quantity: 3, unitPurchasePrice: 0, unitSalePrice: 0, remaining: 0 },
+        ],
+      };
+      mockPrisma.purchaseOrder.findUnique.mockResolvedValue(po);
+
+      const tx = createTx();
+      tx.purchaseOrder.findUnique.mockResolvedValue({ ...po, status: 'RECEIVED' });
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+
+      await service.receive('po-1');
+
+      const productArg = tx.product.update.mock.calls[0][0];
+      expect(productArg.data).toEqual({ stockQuantity: { increment: 3 } });
+      const flavorArg = tx.productFlavor.update.mock.calls[0][0];
+      expect(flavorArg.data).toEqual({ stockQuantity: { increment: 3 } });
+    });
+
+    it('should reject when the atomic claim is lost (concurrent receive already claimed it)', async () => {
+      const po = {
+        id: 'po-1',
+        status: 'PENDING',
+        lines: [
+          { id: 'line-1', productId: 'prod-1', flavorId: null, quantity: 5, unitPurchasePrice: 1000, unitSalePrice: null, remaining: 0 },
+        ],
+      };
+      mockPrisma.purchaseOrder.findUnique.mockResolvedValue(po);
+
+      const tx = createTx();
+      tx.purchaseOrder.updateMany.mockResolvedValue({ count: 0 });
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+
+      await expect(service.receive('po-1')).rejects.toThrow(BadRequestException);
+      expect(tx.product.update).not.toHaveBeenCalled();
     });
 
     it('should throw BadRequestException when PO is not PENDING', async () => {

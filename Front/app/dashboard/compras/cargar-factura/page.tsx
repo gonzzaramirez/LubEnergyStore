@@ -124,7 +124,13 @@ export default function CargarFacturaPage() {
       const best = bestProductMatch(line.description, activeProducts);
       const suggestion =
         best && best.score >= 0.5 ? best : suggestProduct(line.description, activeProducts);
-      const product = suggestion?.product;
+      // Código de la factura (p. ej. EAN) contra SKU cargado: match exacto manda.
+      const byCode = line.code
+        ? activeProducts.find(
+            (p) => p.sku?.toLowerCase() === line.code!.toLowerCase(),
+          )
+        : undefined;
+      const product = byCode ?? suggestion?.product;
       const flavor = product?.flavors?.length
         ? suggestFlavor(
             line.description,
@@ -141,8 +147,8 @@ export default function CargarFacturaPage() {
         unitSalePrice: product?.price,
         rawDescription: line.description,
         suggested: Boolean(product),
-        matchName: best?.product.name,
-        matchScore: best?.score,
+        matchName: byCode ? byCode.name : best?.product.name,
+        matchScore: byCode ? 1 : best?.score,
         flavorSuggested: Boolean(flavor),
       };
     });

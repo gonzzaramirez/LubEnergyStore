@@ -125,6 +125,48 @@ describe('invoice-parser', () => {
       ]);
     });
 
+    it('formato Fresh: código EAN, cantidad/remitida/disponible y precios con $', () => {
+      const lines = [
+        'Código Descripción Cantidad Remitida Disponible P. Unitario P. Total',
+        '617395134496 CREATINA MONOHIDRATO DOYPACK X 300 GR – STAR NUTRITION 10 0 10 $ 15990,00 $ 159900,00',
+        '727373189675 VITAMIN GOLD X 30 CAPSULAS – GOLD NUTRITION 1 0 1 $ 9899,00 $ 9899,00',
+      ];
+
+      expect(parseInvoiceLines(lines)).toEqual([
+        {
+          code: '617395134496',
+          description: 'CREATINA MONOHIDRATO DOYPACK X 300 GR – STAR NUTRITION',
+          quantity: 10,
+          unitPurchasePrice: 15990,
+          subtotal: 159900,
+        },
+        {
+          code: '727373189675',
+          description: 'VITAMIN GOLD X 30 CAPSULAS – GOLD NUTRITION',
+          quantity: 1,
+          unitPurchasePrice: 9899,
+          subtotal: 9899,
+        },
+      ]);
+    });
+
+    it('une una descripción partida en dos líneas (formato Fresh)', () => {
+      const lines = [
+        '617395130962 CITRATO DE MAGNESIO FRUTOS ROJOS X 210 GR – STAR',
+        'NUTRITION 1 0 1 $ 11003,00 $ 11003,00',
+      ];
+
+      expect(parseInvoiceLines(lines)).toEqual([
+        {
+          code: '617395130962',
+          description: 'CITRATO DE MAGNESIO FRUTOS ROJOS X 210 GR – STAR NUTRITION',
+          quantity: 1,
+          unitPurchasePrice: 11003,
+          subtotal: 11003,
+        },
+      ]);
+    });
+
     it('devuelve vacío si ningún renglón cumple el patrón', () => {
       expect(parseInvoiceLines(['', '   ', 'sin numeros aca'])).toEqual([]);
     });

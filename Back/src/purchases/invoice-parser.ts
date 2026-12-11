@@ -6,6 +6,7 @@ export interface TextItem {
 }
 
 export interface ParsedInvoiceLine {
+  code?: string;
   description: string;
   quantity: number;
   unitPurchasePrice: number;
@@ -84,6 +85,30 @@ export function groupTextItemsIntoLines(items: TextItem[]): string[] {
 
 const NUMERIC_TOKEN = /^\$?\d[\d.,]*%?$/;
 const SKIP_DESCRIPTION = /^(total|subtotal|iva|saldo|impuesto)/i;
+const HEADER_LINE =
+  /cantidad|descripci|c[óo]digo|factura|comprobante|raz[oó]n social|domicilio|cuenta corriente|pedido|vendedor|localidad|email|ingreso/i;
+
+function trailingNumericCount(line: string): number {
+  const tokens = line.trim().split(/\s+/).filter(Boolean);
+  let count = 0;
+  while (count < tokens.length) {
+    const token = tokens[tokens.length - 1 - count];
+    if (!NUMERIC_TOKEN.test(token) && token !== '$') break;
+    count++;
+  }
+  return count;
+}
+
+/**
+ * Separa un código inicial tipo EAN (8-14 dígitos) de la descripción,
+ * para no contaminar el matching por nombre y poder matchear por SKU.
+ */
+function splitLeadingCode(tokens: string[]): { code?: string; description: string } {
+  if (tokens.length > 1 && /^\d{8,14}$/.test(tokens[0])) {
+    return { code: tokens[0], description: tokens.slice(1).join(' ').trim() };
+  }
+  return { description: tokens.join(' ').trim() };
+}
 
 function isIntegerToken(token: string): boolean {
   return /^\d+$/.test(token);
@@ -100,7 +125,25 @@ function isIntegerToken(token: string): boolean {
 export function parseInvoiceLines(rawLines: string[]): ParsedInvoiceLine[] {
   const rows: ParsedInvoiceLine[] = [];
 
-  for (const rawLine of rawLines) {
+  // Une una descripción partida en dos líneas: si una línea no tiene números
+  // al final y la siguiente sí, son la misma fila (salvo encabezados de tabla).
+  const mergedLines: string[] = [];
+  for (const raw of rawLines) {
+    const line = raw.trim();
+    const prev = mergedLines[mergedLines.length - 1];
+    if (
+      prev !== undefined &&
+      trailingNumericCount(prev) === 0 &&
+      trailingNumericCount(line) >= 1 &&
+      !HEADER_LINE.test(prev)
+    ) {
+      mergedLines[mergedLines.length - 1] = `${prev} ${line}`;
+    } else {
+      mergedLines.push(line);
+    }
+  }
+
+  for (const rawLine of mergedLines) {
     const line = rawLine.trim();
     if (!line) continue;
 
@@ -149,6 +192,34 @@ export function parseInvoiceLines(rawLines: string[]): ParsedInvoiceLine[] {
       }
     }
 
+    // Formato 5 columnas numéricas (p. ej. Fresh): código, descripción,
+    // cantidad, remitida, disponible, precio unitario, total. La cantidad
+    // es el quinto número desde el final (los dos últimos son los precios).
+    if (numericTokens.length >= 5) {
+      const qtyToken = numericTokens[numericTokens.length - 5];
+      const unitToken = numericTokens[numericTokens.length - 2];
+      const totalToken = numericTokens[numericTokens.length - 1];
+      if (isIntegerToken(qtyToken)) {
+        const { code, description } = splitLeadingCode(
+          tokens.slice(0, tokens.length - trailing),
+        );
+        const quantity = parseInt(qtyToken, 10);
+        const unitPurchasePrice = parseAmountToPesos(unitToken);
+        const subtotal = parseAmountToPesos(totalToken);
+        if (
+          description.length >= 3 &&
+          !SKIP_DESCRIPTION.test(description) &&
+          quantity >= 1 &&
+          unitPurchasePrice != null &&
+          unitPurchasePrice > 0 &&
+          subtotal != null
+        ) {
+          rows.push({ code, description, quantity, unitPurchasePrice, subtotal });
+          continue;
+        }
+      }
+    }
+
     if (numericTokens.length < 2) {
       // Posible continuación de la descripción anterior (empieza en minúscula).
       if (rows.length > 0 && /^[a-záéíóúñü]/.test(line)) {
@@ -159,7 +230,9 @@ export function parseInvoiceLines(rawLines: string[]): ParsedInvoiceLine[] {
 
     const take = Math.min(numericTokens.length, 3);
     const numberTokens = numericTokens.slice(numericTokens.length - take);
-    const description = tokens.slice(0, tokens.length - trailing).join(' ').trim();
+    const { code, description } = splitLeadingCode(
+      tokens.slice(0, tokens.length - trailing),
+    );
 
     if (description.length < 3 || SKIP_DESCRIPTION.test(description)) continue;
 
@@ -172,14 +245,14 @@ export function parseInvoiceLines(rawLines: string[]): ParsedInvoiceLine[] {
       if (quantity < 1 || unitPurchasePrice == null || unitPurchasePrice <= 0 || subtotal == null) {
         continue;
       }
-      rows.push({ description, quantity, unitPurchasePrice, subtotal });
+      rows.push({ code, description, quantity, unitPurchasePrice, subtotal });
     } else {
       const [qtyToken, unitToken] = numberTokens;
       if (!isIntegerToken(qtyToken)) continue;
       const quantity = parseInt(qtyToken, 10);
       const unitPurchasePrice = parseAmountToPesos(unitToken);
       if (quantity < 1 || unitPurchasePrice == null || unitPurchasePrice <= 0) continue;
-      rows.push({ description, quantity, unitPurchasePrice, subtotal: null });
+      rows.push({ code, description, quantity, unitPurchasePrice, subtotal: null });
     }
   }
 

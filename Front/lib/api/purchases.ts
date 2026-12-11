@@ -116,6 +116,7 @@ export async function receivePurchase(id: string): Promise<PurchaseOrder> {
 }
 
 export interface InvoiceExtractionLine {
+  code?: string;
   description: string;
   quantity: number;
   unitPurchasePrice: number;

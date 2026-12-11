@@ -77,6 +77,58 @@ export class InvoiceExtractionService implements OnModuleDestroy {
     return this.extractFromImage(file.buffer);
   }
 
+  /**
+   * Prepara una foto para OCR: escala a un ancho útil, pasa a grises y
+   * estira el contraste (las fotos de papel suelen venir lavadas/oscurecidas).
+   * Ante cualquier falla de decodificación devuelve el buffer original.
+   */
+  private async preprocessImage(buffer: Buffer): Promise<Buffer> {
+    try {
+      const { createCanvas, loadImage } = await import('@napi-rs/canvas');
+      const img: any = await loadImage(buffer as any);
+      const srcW: number = img.width;
+      const srcH: number = img.height;
+      if (!srcW || !srcH) return buffer;
+
+      let scale = 1;
+      if (srcW < 1800) scale = Math.min(3, 1800 / srcW);
+      const pixels = srcW * srcH * scale * scale;
+      if (pixels > 16_000_000) scale *= Math.sqrt(16_000_000 / pixels);
+
+      const w = Math.max(1, Math.round(srcW * scale));
+      const h = Math.max(1, Math.round(srcH * scale));
+      const canvas = createCanvas(w, h);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const imageData = ctx.getImageData(0, 0, w, h);
+      const data = imageData.data;
+      const lum = new Uint8ClampedArray(w * h);
+      let min = 255;
+      let max = 0;
+      for (let i = 0, j = 0; i < data.length; i += 4, j++) {
+        const v = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+        lum[j] = v;
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+      const range = Math.max(1, max - min);
+      for (let i = 0, j = 0; i < data.length; i += 4, j++) {
+        const v = Math.round(((lum[j] - min) * 255) / range);
+        data[i] = v;
+        data[i + 1] = v;
+        data[i + 2] = v;
+        data[i + 3] = 255;
+      }
+      ctx.putImageData(imageData, 0, 0);
+      return canvas.toBuffer('image/png');
+    } catch {
+      return buffer;
+    }
+  }
+
   private async extractFromPdf(
     buffer: Buffer,
   ): Promise<InvoiceExtractionResult> {
@@ -239,7 +291,8 @@ export class InvoiceExtractionService implements OnModuleDestroy {
   private async extractFromImage(
     buffer: Buffer,
   ): Promise<InvoiceExtractionResult> {
-    const result = await this.recognize(buffer);
+    const prepared = await this.preprocessImage(buffer);
+    const result = await this.recognize(prepared);
     const lines = result.text
       .split('\n')
       .map((l) => l.trim())
@@ -295,7 +348,7 @@ export class InvoiceExtractionService implements OnModuleDestroy {
 
   private getWorker(): Promise<any> {
     if (!this.workerPromise) {
-      this.workerPromise = createWorker(
+      this.workerPromise = (createWorker(
         'spa' as any,
         1 as any,
         {
@@ -303,7 +356,18 @@ export class InvoiceExtractionService implements OnModuleDestroy {
           cacheMethod: 'write',
           logger: () => undefined,
         } as any,
-      );
+      ) as Promise<any>).then(async (worker) => {
+        try {
+          // Modo bloque uniforme de texto (tablas) + preservar espacios entre columnas.
+          await worker.setParameters({
+            tessedit_pageseg_mode: '6',
+            preserve_interword_spaces: '1',
+          });
+        } catch {
+          // si la versión no expone setParameters, sigue con defaults
+        }
+        return worker;
+      });
       this.workerPromise.catch(() => {
         this.workerPromise = null;
       });

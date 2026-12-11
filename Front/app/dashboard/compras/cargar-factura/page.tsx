@@ -464,10 +464,10 @@ export default function CargarFacturaPage() {
   }
 
   const inputClass =
-    "w-full px-3 py-2 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-black text-sm";
+    "w-full px-3 py-2 border border-slate-200 rounded-md bg-white shadow-sm focus:outline-none focus:ring-2 focus:ring-black text-sm transition-colors";
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6">
       <div className="flex items-center gap-3">
         <Link
           href="/dashboard/compras"
@@ -484,9 +484,12 @@ export default function CargarFacturaPage() {
       </div>
 
       {/* Upload */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-        <h2 className="font-semibold flex items-center gap-2">
-          <FileText className="w-4 h-4" /> Factura (PDF o foto)
+      <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-3">
+        <h2 className="font-semibold flex items-center gap-2.5">
+          <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-slate-100">
+            <FileText className="w-4 h-4 text-slate-600" />
+          </span>
+          Factura (PDF o foto)
         </h2>
         <input
           ref={fileInputRef}
@@ -527,35 +530,15 @@ export default function CargarFacturaPage() {
           )}
         </label>
 
-        {extraction && (
-          <div className="space-y-2">
-            <p className="text-xs text-slate-500">
-              Lectura:{" "}
-              {extraction.source === "vision-ai"
-                ? "Visión AI (testeo)"
-                : extraction.source === "ocr"
-                  ? "OCR sobre la imagen"
-                  : "texto del PDF"}{" "}
-              ·
-              confianza orientativa {extraction.confidence}% · {extraction.pageCount} página(s)
-            </p>
-            {extraction.warnings.length > 0 && (
-              <div className="flex gap-2 bg-amber-50 border border-amber-200 rounded-md p-3 text-sm text-amber-800">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <ul className="list-disc ml-4 space-y-1">
-                  {extraction.warnings.map((w, i) => (
-                    <li key={i}>{w}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Supplier + invoice data */}
-        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+      <form
+        onSubmit={handleSubmit}
+        className="grid gap-6 lg:grid-cols-[360px_minmax(0,1fr)] items-start"
+      >
+        {/* Columna lateral: comprobante + resumen + confirmación */}
+        <aside className="order-2 lg:order-1 lg:sticky lg:top-6 space-y-4">
+        <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-4">
           <h2 className="font-semibold">Proveedor y comprobante</h2>
           <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className={inputClass} required>
             <option value="">Seleccioná un proveedor</option>
@@ -598,20 +581,138 @@ export default function CargarFacturaPage() {
           </div>
         </div>
 
+        {extraction && (
+          <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-3">
+            <h3 className="font-semibold text-sm">Lectura de la factura</h3>
+            <p className="text-xs text-slate-500">
+              {extraction.source === "vision-ai"
+                ? "Visión AI (testeo)"
+                : extraction.source === "ocr"
+                  ? "OCR sobre la imagen"
+                  : "Texto del PDF"}{" "}
+              · {extraction.pageCount} página(s)
+              {fileName ? ` · ${fileName}` : ""}
+            </p>
+            <div>
+              <div className="flex justify-between text-xs text-slate-500 mb-1">
+                <span>Confianza orientativa</span>
+                <span className="font-semibold text-slate-700">
+                  {extraction.confidence}%
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    extraction.confidence >= 80
+                      ? "bg-green-500"
+                      : extraction.confidence >= 50
+                        ? "bg-amber-400"
+                        : "bg-red-400"
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(0, extraction.confidence))}%` }}
+                />
+              </div>
+            </div>
+            {extraction.warnings.length > 0 && (
+              <div className="flex gap-2 bg-amber-50 border border-amber-200 rounded-md p-3 text-sm text-amber-800">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <ul className="list-disc ml-4 space-y-1">
+                  {extraction.warnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-4">
+          <h3 className="font-semibold text-sm">Estado de la carga</h3>
+          <ul className="space-y-2 text-sm">
+            <li className="flex items-center justify-between">
+              <span className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-green-500" /> Completos
+              </span>
+              <strong>
+                {lines.length - unlinkedCount - missingVariantCount}
+              </strong>
+            </li>
+            <li className="flex items-center justify-between">
+              <span className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-500" /> Sin vincular
+              </span>
+              <strong className={unlinkedCount > 0 ? "text-red-600" : ""}>
+                {unlinkedCount}
+              </strong>
+            </li>
+            <li className="flex items-center justify-between">
+              <span className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-400" /> Sin variante
+              </span>
+              <strong className={missingVariantCount > 0 ? "text-amber-600" : ""}>
+                {missingVariantCount}
+              </strong>
+            </li>
+          </ul>
+          <div className="flex items-end justify-between border-t border-slate-200 pt-3">
+            <span className="text-sm text-slate-500">Total de la compra</span>
+            <span className="text-xl font-bold tabular-nums">
+              ${totalAmount.toLocaleString("es-AR")}
+            </span>
+          </div>
+          <button
+            type="submit"
+            disabled={saving || extracting}
+            className="w-full px-4 py-3 bg-black text-white rounded-lg hover:bg-slate-800 transition-colors text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2"
+          >
+            {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+            {createdPoId ? "Reintentar recepción de la compra" : "Confirmar compra y sumar al stock"}
+          </button>
+          <p className="text-xs text-slate-400">
+            Nada se guarda hasta que confirmás. Revisá cada renglón contra la factura.
+          </p>
+        </div>
+
+        {extraction?.rawText && (
+          <details className="bg-white border border-slate-200 rounded-xl shadow-sm p-5">
+            <summary className="text-sm font-medium cursor-pointer">Texto leído de la factura</summary>
+            <pre className="mt-3 text-xs text-slate-600 whitespace-pre-wrap max-h-64 overflow-y-auto">
+              {extraction.rawText}
+            </pre>
+          </details>
+        )}
+        </aside>
+
         {/* Lines */}
-        <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-semibold">Renglones — revisá y editá todo antes de confirmar</h2>
-            <button type="button" onClick={addLine} className="flex items-center gap-1 text-sm text-black hover:text-slate-600">
+        <section className="order-1 lg:order-2 bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-4 min-w-0">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-semibold">Renglones</h2>
+              <p className="text-xs text-slate-400">
+                {lines.length} renglón(es) — revisá y editá todo antes de confirmar
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={addLine}
+              className="flex items-center gap-1 text-sm border border-slate-300 rounded-md px-3 py-1.5 hover:bg-slate-50 shrink-0"
+            >
               <Plus className="w-4 h-4" />
               Agregar renglón
             </button>
           </div>
 
           {lines.length === 0 && (
-            <p className="text-sm text-slate-400 text-center py-4">
-              Subí una factura para pre-cargar los renglones, o agregalos a mano
-            </p>
+            <div className="border-2 border-dashed border-slate-200 rounded-xl py-12 px-4 text-center space-y-2">
+              <FileText className="w-8 h-8 mx-auto text-slate-300" />
+              <p className="text-sm text-slate-500 font-medium">
+                Todavía no hay renglones
+              </p>
+              <p className="text-xs text-slate-400">
+                Subí una factura para pre-cargarlos acá, o agregalos a mano con el
+                botón de arriba.
+              </p>
+            </div>
           )}
 
           {(unlinkedCount > 0 || missingVariantCount > 0) && (
@@ -650,14 +751,39 @@ export default function CargarFacturaPage() {
             return (
               <div
                 key={idx}
-                className={`flex flex-col gap-3 border-b pb-4 last:border-0 ${
+                className={`flex flex-col gap-3 rounded-xl border p-4 shadow-sm ${
                   incomplete
-                    ? "border-red-300 bg-red-50/60 rounded-md p-3"
-                    : "border-slate-100"
+                    ? "border-red-300 bg-red-50/60"
+                    : "border-slate-200 bg-white"
                 }`}
               >
-                <div className="flex gap-3 items-start">
-                  <div className="flex-[1.5] space-y-1 relative" ref={(el) => { searchRefs.current[idx] = el; }}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-bold tabular-nums">
+                    #{idx + 1}
+                  </span>
+                  {!line.productId ? (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[11px] font-semibold">
+                      Sin vincular
+                    </span>
+                  ) : needsVariant ? (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[11px] font-semibold">
+                      Sin variante
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-green-100 text-green-700 text-[11px] font-semibold">
+                      Completo
+                    </span>
+                  )}
+                  {line.productId &&
+                    line.suggested &&
+                    typeof line.matchScore === "number" && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-green-50 border border-green-200 text-green-700 text-[11px] font-medium">
+                        Sugerido {Math.round(line.matchScore * 100)}%
+                      </span>
+                    )}
+                </div>
+                <div className="flex flex-wrap gap-3 items-start">
+                  <div className="flex-[1.5] min-w-[220px] space-y-1 relative" ref={(el) => { searchRefs.current[idx] = el; }}>
                     <label className="text-xs text-slate-500 font-medium">Producto *</label>
                     {line.productId && selectedProduct ? (
                       <div className="flex items-center gap-2 px-3 py-2 border border-slate-300 bg-slate-50 rounded-md text-sm">
@@ -859,30 +985,7 @@ export default function CargarFacturaPage() {
             );
           })}
 
-          {lines.length > 0 && (
-            <div className="text-right font-semibold text-lg pt-2 border-t border-slate-200">
-              Total: ${totalAmount.toLocaleString("es-AR")}
-            </div>
-          )}
-        </div>
-
-        {extraction?.rawText && (
-          <details className="bg-white border border-slate-200 rounded-lg p-5">
-            <summary className="text-sm font-medium cursor-pointer">Texto leído de la factura</summary>
-            <pre className="mt-3 text-xs text-slate-600 whitespace-pre-wrap max-h-64 overflow-y-auto">
-              {extraction.rawText}
-            </pre>
-          </details>
-        )}
-
-        <button
-          type="submit"
-          disabled={saving || extracting}
-          className="w-full px-4 py-3 bg-black text-white rounded-md hover:bg-slate-800 transition-colors text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2"
-        >
-          {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-          {createdPoId ? "Reintentar recepción de la compra" : "Confirmar compra y sumar al stock"}
-        </button>
+        </section>
       </form>
 
       {/* Alta rápida de producto desde un renglón sin vincular */}

@@ -292,7 +292,12 @@ export class InvoiceExtractionService implements OnModuleDestroy {
     buffer: Buffer,
   ): Promise<InvoiceExtractionResult> {
     const prepared = await this.preprocessImage(buffer);
-    const result = await this.recognize(prepared);
+    const correctionAngle = await this.estimateSkewAngle(prepared);
+    const corrected =
+      Math.abs(correctionAngle) > 0.3
+        ? await this.rotateImage(prepared, correctionAngle)
+        : prepared;
+    const result = await this.recognize(corrected);
     const lines = result.text
       .split('\n')
       .map((l) => l.trim())
@@ -300,6 +305,11 @@ export class InvoiceExtractionService implements OnModuleDestroy {
     const parsed = parseInvoiceLines(lines);
     const meta = extractInvoiceMeta(lines);
     const warnings: string[] = [];
+    if (Math.abs(correctionAngle) > 0.3) {
+      warnings.push(
+        `Se corrigió la inclinación de la foto (${correctionAngle.toFixed(1)}°).`,
+      );
+    }
 
     if (parsed.length === 0) {
       warnings.push(
@@ -317,6 +327,93 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       lines: parsed,
       rawText: lines.join('\n').slice(0, 10000),
     };
+  }
+
+  /**
+   * Estima el ángulo de inclinación por perfil de proyección horizontal:
+   * busca la rotación que maximiza la suma de cuadrados de los píxeles oscuros
+   * por fila (las líneas de texto alineadas concentran píxeles en pocas filas).
+   * Devuelve el ángulo de corrección a aplicar con rotate().
+   */
+  private async estimateSkewAngle(buffer: Buffer): Promise<number> {
+    try {
+      const { createCanvas, loadImage } = await import('@napi-rs/canvas');
+      const img: any = await loadImage(buffer as any);
+      if (!img.width || !img.height) return 0;
+
+      const scale = Math.min(1, 700 / img.width);
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = createCanvas(w, h);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h).data;
+
+      const points: number[] = [];
+      for (let y = 0; y < h; y += 2) {
+        for (let x = 0; x < w; x += 2) {
+          const i = (y * w + x) * 4;
+          const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          if (lum < 160) points.push(x, y);
+        }
+      }
+      if (points.length < 500) return 0;
+
+      const score = (deg: number) => {
+        const a = (deg * Math.PI) / 180;
+        const sin = Math.sin(a);
+        const cos = Math.cos(a);
+        const bins = new Map<number, number>();
+        for (let p = 0; p < points.length; p += 2) {
+          const bin = Math.round((sin * points[p] + cos * points[p + 1]) / 3);
+          bins.set(bin, (bins.get(bin) || 0) + 1);
+        }
+        let total = 0;
+        for (const c of bins.values()) total += c * c;
+        return total;
+      };
+
+      let bestDeg = 0;
+      let bestScore = -1;
+      for (let d = -20; d <= 20; d += 1) {
+        const s = score(d);
+        if (s > bestScore) {
+          bestScore = s;
+          bestDeg = d;
+        }
+      }
+      for (let d = bestDeg - 1; d <= bestDeg + 1; d += 0.25) {
+        const s = score(d);
+        if (s > bestScore) {
+          bestScore = s;
+          bestDeg = d;
+        }
+      }
+      return bestDeg;
+    } catch {
+      return 0;
+    }
+  }
+
+  private async rotateImage(buffer: Buffer, angleDeg: number): Promise<Buffer> {
+    try {
+      const { createCanvas, loadImage } = await import('@napi-rs/canvas');
+      const img: any = await loadImage(buffer as any);
+      if (!img.width || !img.height) return buffer;
+      const diag = Math.ceil(Math.hypot(img.width, img.height));
+      const canvas = createCanvas(diag, diag);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, diag, diag);
+      ctx.translate(diag / 2, diag / 2);
+      ctx.rotate((angleDeg * Math.PI) / 180);
+      ctx.drawImage(img, -img.width / 2, -img.height / 2);
+      return canvas.toBuffer('image/png');
+    } catch {
+      return buffer;
+    }
   }
 
   private async loadPdfjs(): Promise<any> {

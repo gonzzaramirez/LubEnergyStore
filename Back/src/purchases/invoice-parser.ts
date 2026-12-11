@@ -119,6 +119,36 @@ export function parseInvoiceLines(rawLines: string[]): ParsedInvoiceLine[] {
       .slice(tokens.length - trailing)
       .filter((t) => t !== '$');
 
+    // Formato cantidad adelante (p. ej. DisFit): "2 Un DESCRIPCION precio total"
+    // o "2 DESCRIPCION precio total". La unidad es opcional y de una palabra corta.
+    const UNIT_WORDS = new Set([
+      'un', 'par', 'ud', 'uds', 'unidad', 'unidades', 'caja', 'cajas', 'kg', 'g', 'gr',
+      'l', 'lt', 'litro', 'litros', 'ml', 'paquete', 'bolsa', 'sobre', 'docena', 'juego',
+    ]);
+    if (
+      numericTokens.length >= 1 &&
+      numericTokens.length <= 2 &&
+      isIntegerToken(tokens[0])
+    ) {
+      const second = (tokens[1] || '').toLowerCase().replace(/\.$/, '');
+      const descStart = UNIT_WORDS.has(second) ? 2 : 1;
+      const leadDescription = tokens
+        .slice(descStart, tokens.length - trailing)
+        .join(' ')
+        .trim();
+      if (leadDescription.length >= 3 && !SKIP_DESCRIPTION.test(leadDescription)) {
+        const quantity = parseInt(tokens[0], 10);
+        // Con dos números atrás el orden es precio unitario, total.
+        const unitPurchasePrice = parseAmountToPesos(numericTokens[0]);
+        const subtotal =
+          numericTokens.length === 2 ? parseAmountToPesos(numericTokens[1]) : null;
+        if (quantity >= 1 && unitPurchasePrice != null && unitPurchasePrice > 0) {
+          rows.push({ description: leadDescription, quantity, unitPurchasePrice, subtotal });
+          continue;
+        }
+      }
+    }
+
     if (numericTokens.length < 2) {
       // Posible continuación de la descripción anterior (empieza en minúscula).
       if (rows.length > 0 && /^[a-záéíóúñü]/.test(line)) {
@@ -156,6 +186,32 @@ export function parseInvoiceLines(rawLines: string[]): ParsedInvoiceLine[] {
   return rows;
 }
 
+/**
+ * Parsea páginas por separado y omite páginas consecutivas duplicadas
+ * (muchos comprobantes traen ORIGINAL + DUPLICADO con idéntico contenido).
+ */
+export function parseInvoicePages(pages: string[][]): {
+  rows: ParsedInvoiceLine[];
+  duplicatePages: number;
+} {
+  const rows: ParsedInvoiceLine[] = [];
+  let duplicatePages = 0;
+  let previousKey = '';
+
+  for (const pageLines of pages) {
+    const pageRows = parseInvoiceLines(pageLines);
+    const key = JSON.stringify(pageRows);
+    if (pageRows.length > 0 && key === previousKey) {
+      duplicatePages++;
+      continue;
+    }
+    rows.push(...pageRows);
+    if (pageRows.length > 0) previousKey = key;
+  }
+
+  return { rows, duplicatePages };
+}
+
 export function extractInvoiceMeta(lines: string[]): InvoiceMeta {
   const text = lines.join('\n');
   const meta: InvoiceMeta = {};
@@ -165,6 +221,12 @@ export function extractInvoiceMeta(lines: string[]): InvoiceMeta {
   );
   if (numberMatch) {
     meta.invoiceNumber = numberMatch[1];
+  } else {
+    // Fallback: "N°: 00231777" en comprobantes sin letra de factura.
+    const fallback = text.match(/n[°º]\s*:?\s*(\d{6,})/i);
+    if (fallback) {
+      meta.invoiceNumber = fallback[1];
+    }
   }
 
   const dateRegex = /(\d{2})[\/-](\d{2})[\/-](\d{4})/;

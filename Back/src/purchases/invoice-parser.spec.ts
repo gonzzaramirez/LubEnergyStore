@@ -2,6 +2,7 @@ import {
   parseAmountToPesos,
   groupTextItemsIntoLines,
   parseInvoiceLines,
+  parseInvoicePages,
   extractInvoiceMeta,
 } from './invoice-parser';
 
@@ -100,12 +101,66 @@ describe('invoice-parser', () => {
       expect(parseInvoiceLines(['ACEITE SHELL 2,5 1500 3750'])).toEqual([]);
     });
 
+    it('formato DisFit: cantidad y unidad adelante, precio y total atrás', () => {
+      const lines = [
+        'Cantidad Descripción P. Unit. Total',
+        '2 Un Amino Full True made 146g Sabor Lemonade 15.600,00 31.200,01',
+        '8 Un DOYPACK Creatina Micronizada Neutro 300g 18.707,69 149.661,49',
+        '1 Par CINTAS DE AGARRE COLOR VERDE MILITAR 14.326,89 14.326,89',
+      ];
+
+      expect(parseInvoiceLines(lines)).toEqual([
+        { description: 'Amino Full True made 146g Sabor Lemonade', quantity: 2, unitPurchasePrice: 15600, subtotal: 31200 },
+        { description: 'DOYPACK Creatina Micronizada Neutro 300g', quantity: 8, unitPurchasePrice: 18708, subtotal: 149661 },
+        { description: 'CINTAS DE AGARRE COLOR VERDE MILITAR', quantity: 1, unitPurchasePrice: 14327, subtotal: 14327 },
+      ]);
+    });
+
+    it('formato cantidad adelante sin unidad y sin total', () => {
+      expect(parseInvoiceLines(['3 Un PRODUCTO X 1500,00'])).toEqual([
+        { description: 'PRODUCTO X', quantity: 3, unitPurchasePrice: 1500, subtotal: null },
+      ]);
+      expect(parseInvoiceLines(['2 AMINO FULL 15.600,00 31.200,01'])).toEqual([
+        { description: 'AMINO FULL', quantity: 2, unitPurchasePrice: 15600, subtotal: 31200 },
+      ]);
+    });
+
     it('devuelve vacío si ningún renglón cumple el patrón', () => {
       expect(parseInvoiceLines(['', '   ', 'sin numeros aca'])).toEqual([]);
     });
   });
 
+  describe('parseInvoicePages', () => {
+    it('omite la página DUPLICADO cuando repite exactamente la ORIGINAL', () => {
+      const page = ['2 Un AMINO FULL 15.600,00 31.200,01', '1 Un OTRO 100 100'];
+      const result = parseInvoicePages([page, page]);
+
+      expect(result.duplicatePages).toBe(1);
+      expect(result.rows).toHaveLength(2);
+    });
+
+    it('acumula renglones de páginas distintas', () => {
+      const result = parseInvoicePages([
+        ['2 Un AMINO FULL 15.600,00 31.200,01'],
+        ['1 Un OTRO 100 100'],
+      ]);
+
+      expect(result.duplicatePages).toBe(0);
+      expect(result.rows).toHaveLength(2);
+    });
+  });
+
   describe('extractInvoiceMeta', () => {
+    it('detecta N° y fecha en comprobantes sin la palabra FACTURA A/B', () => {
+      const meta = extractInvoiceMeta([
+        'Comprobante No Válido como Factura',
+        'N°: 00231777',
+        'Fecha: 07/07/2026',
+      ]);
+
+      expect(meta.invoiceNumber).toBe('00231777');
+      expect(meta.invoiceDate).toBe('2026-07-07');
+    });
     it('detecta número y fecha de factura', () => {
       const meta = extractInvoiceMeta([
         'FACTURA B N° 0002-00004567',

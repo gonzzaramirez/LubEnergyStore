@@ -12,6 +12,7 @@ import {
   TextItem,
   groupTextItemsIntoLines,
   parseInvoiceLines,
+  parseInvoicePages,
   extractInvoiceMeta,
   ParsedInvoiceLine,
 } from './invoice-parser';
@@ -95,15 +96,16 @@ export class InvoiceExtractionService implements OnModuleDestroy {
 
     try {
       const pageCount: number = doc.numPages;
-      const items: TextItem[] = [];
+      const itemsByPage: TextItem[][] = [];
       const pagesToRead = Math.min(pageCount, MAX_TEXT_PAGES);
 
       for (let p = 1; p <= pagesToRead; p++) {
         const page = await doc.getPage(p);
         const content = await page.getTextContent();
+        const pageItems: TextItem[] = [];
         for (const item of content.items) {
           if (typeof item.str === 'string' && item.str.trim() !== '') {
-            items.push({
+            pageItems.push({
               text: item.str,
               x: item.transform[4] ?? 0,
               y: item.transform[5] ?? 0,
@@ -111,17 +113,27 @@ export class InvoiceExtractionService implements OnModuleDestroy {
             });
           }
         }
+        itemsByPage.push(pageItems);
         page.cleanup?.();
       }
 
-      let lines = groupTextItemsIntoLines(items);
-      let parsed = parseInvoiceLines(lines);
+      const linesPerPage = itemsByPage.map((pageItems) =>
+        groupTextItemsIntoLines(pageItems),
+      );
+      let lines = linesPerPage.flat();
+      const firstPass = parseInvoicePages(linesPerPage);
+      let parsed = firstPass.rows;
       const warnings: string[] = [];
       let source: 'pdf-text' | 'ocr' = 'pdf-text';
       let confidence = 90;
 
       if (pageCount > MAX_TEXT_PAGES) {
         warnings.push(`Se procesaron las primeras ${MAX_TEXT_PAGES} páginas.`);
+      }
+      if (firstPass.duplicatePages > 0) {
+        warnings.push(
+          `Se omitieron ${firstPass.duplicatePages} página(s) duplicada(s) con el mismo contenido (ORIGINAL/DUPLICADO).`,
+        );
       }
 
       if (parsed.length === 0 && pageCount <= MAX_OCR_PAGES) {
@@ -130,7 +142,13 @@ export class InvoiceExtractionService implements OnModuleDestroy {
         warnings.push(...ocr.warnings);
         if (ocr.text.trim()) {
           lines = [...lines, ...ocr.lines];
-          parsed = parseInvoiceLines(lines);
+          const ocrParsed = parseInvoicePages(ocr.pagesLines);
+          parsed = ocrParsed.rows;
+          if (ocrParsed.duplicatePages > 0) {
+            warnings.push(
+              `Se omitieron ${ocrParsed.duplicatePages} página(s) duplicada(s) con el mismo contenido (ORIGINAL/DUPLICADO).`,
+            );
+          }
           source = 'ocr';
           confidence = Math.round(ocr.confidence);
           warnings.push('El PDF no tenía texto legible: se aplicó OCR a las páginas.');
@@ -163,9 +181,16 @@ export class InvoiceExtractionService implements OnModuleDestroy {
   private async ocrPdfPages(
     doc: any,
     maxPages: number,
-  ): Promise<{ text: string; lines: string[]; confidence: number; warnings: string[] }> {
+  ): Promise<{
+    text: string;
+    lines: string[];
+    pagesLines: string[][];
+    confidence: number;
+    warnings: string[];
+  }> {
     const { createCanvas } = await import('@napi-rs/canvas');
     const allLines: string[] = [];
+    const pagesLines: string[][] = [];
     const confidences: number[] = [];
     const warnings: string[] = [];
 
@@ -175,6 +200,7 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       // Cota de píxeles renderizados: el page box lo controla el documento.
       if (viewport.width * viewport.height > 25_000_000) {
         warnings.push(`Se omitió el OCR de la página ${p} por tamaño excesivo.`);
+        pagesLines.push([]);
         page.cleanup?.();
         continue;
       }
@@ -191,17 +217,18 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       const png = canvas.toBuffer('image/png');
       const result = await this.recognize(png);
       confidences.push(result.confidence);
-      allLines.push(
-        ...result.text
-          .split('\n')
-          .map((l: string) => l.trim())
-          .filter(Boolean),
-      );
+      const pageLines = result.text
+        .split('\n')
+        .map((l: string) => l.trim())
+        .filter(Boolean);
+      pagesLines.push(pageLines);
+      allLines.push(...pageLines);
     }
 
     return {
       text: allLines.join('\n'),
       lines: allLines,
+      pagesLines,
       confidence: confidences.length
         ? confidences.reduce((a, b) => a + b, 0) / confidences.length
         : 0,

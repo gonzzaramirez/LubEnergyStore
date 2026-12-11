@@ -4,6 +4,7 @@ import {
   parseInvoiceLines,
   parseInvoicePages,
   extractInvoiceMeta,
+  parseVisionExtraction,
 } from './invoice-parser';
 
 describe('invoice-parser', () => {
@@ -189,6 +190,51 @@ describe('invoice-parser', () => {
 
       expect(result.duplicatePages).toBe(0);
       expect(result.rows).toHaveLength(2);
+    });
+  });
+
+  describe('parseVisionExtraction (respuesta del VLM de testeo)', () => {
+    it('parsea JSON con fences y redondea montos', () => {
+      const content = '```json\n' + JSON.stringify({
+        invoiceNumber: '0001-00006977',
+        invoiceDate: '2026-12-09',
+        confidence: 92,
+        lines: [
+          { code: '617395134496', description: 'CREATINA MONOHIDRATO DOYPACK X 300 GR - STAR NUTRITION', quantity: 10, unitPurchasePrice: 15990.0, subtotal: 159900.0 },
+          { code: null, description: 'WHEY VAINILLA', quantity: 2, unitPurchasePrice: 62500.55, subtotal: null },
+        ],
+      }) + '\n```';
+
+      expect(parseVisionExtraction(content)).toEqual({
+        invoiceNumber: '0001-00006977',
+        invoiceDate: '2026-12-09',
+        confidence: 92,
+        lines: [
+          { code: '617395134496', description: 'CREATINA MONOHIDRATO DOYPACK X 300 GR - STAR NUTRITION', quantity: 10, unitPurchasePrice: 15990, subtotal: 159900 },
+          { description: 'WHEY VAINILLA', quantity: 2, unitPurchasePrice: 62501, subtotal: null },
+        ],
+      });
+    });
+
+    it('descarta filas inválidas y devuelve null si no queda ninguna', () => {
+      expect(parseVisionExtraction(JSON.stringify({
+        lines: [
+          { description: 'X', quantity: 0, unitPurchasePrice: -5 },
+          { description: 'VALIDA', quantity: 'muchas', unitPurchasePrice: 100 },
+        ],
+      }))).toBeNull();
+      expect(parseVisionExtraction('esto no es json')).toBeNull();
+      expect(parseVisionExtraction(JSON.stringify({ lines: 'no-array' }))).toBeNull();
+    });
+
+    it('acota la confianza y descarta fechas imposibles', () => {
+      const parsed = parseVisionExtraction(JSON.stringify({
+        invoiceDate: '2026-13-40',
+        confidence: 250,
+        lines: [{ description: 'PRODUCTO UNO', quantity: 1, unitPurchasePrice: 100, subtotal: 100 }],
+      }));
+      expect(parsed?.confidence).toBe(100);
+      expect(parsed?.invoiceDate).toBeUndefined();
     });
   });
 

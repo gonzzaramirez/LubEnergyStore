@@ -13,12 +13,13 @@ import {
   groupTextItemsIntoLines,
   parseInvoiceLines,
   parseInvoicePages,
+  parseVisionExtraction,
   extractInvoiceMeta,
   ParsedInvoiceLine,
 } from './invoice-parser';
 
 export interface InvoiceExtractionResult {
-  source: 'pdf-text' | 'ocr';
+  source: 'pdf-text' | 'ocr' | 'vision-ai';
   confidence: number; // 0-100 orientativo
   pageCount: number;
   warnings: string[];
@@ -176,7 +177,9 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       const firstPass = parseInvoicePages(linesPerPage);
       let parsed = firstPass.rows;
       const warnings: string[] = [];
-      let source: 'pdf-text' | 'ocr' = 'pdf-text';
+      let source: 'pdf-text' | 'ocr' | 'vision-ai' = 'pdf-text';
+      let visionInvoiceNumber: string | undefined;
+      let visionInvoiceDate: string | undefined;
       let confidence = 90;
 
       if (pageCount > MAX_TEXT_PAGES) {
@@ -188,10 +191,15 @@ export class InvoiceExtractionService implements OnModuleDestroy {
         );
       }
 
-      if (parsed.length === 0 && pageCount <= MAX_OCR_PAGES) {
-        // PDF escaneado sin capa de texto: renderizar páginas y OCR.
+      if (parsed.length === 0) {
+        // PDF escaneado sin capa de texto: renderizar páginas y OCR (primeras 5).
         const ocr = await this.ocrPdfPages(doc, Math.min(pageCount, MAX_OCR_PAGES));
         warnings.push(...ocr.warnings);
+        if (pageCount > MAX_OCR_PAGES) {
+          warnings.push(
+            `El documento tiene ${pageCount} páginas: se procesaron las primeras ${MAX_OCR_PAGES}.`,
+          );
+        }
         if (ocr.text.trim()) {
           lines = [...lines, ...ocr.lines];
           const ocrParsed = parseInvoicePages(ocr.pagesLines);
@@ -205,6 +213,45 @@ export class InvoiceExtractionService implements OnModuleDestroy {
           confidence = Math.round(ocr.confidence);
           warnings.push('El PDF no tenía texto legible: se aplicó OCR a las páginas.');
         }
+
+        // TESTEO: si el OCR no leyó renglones y la visión AI está habilitada,
+        // probar con las imágenes ya renderizadas (máx. 3 páginas).
+        if (parsed.length === 0 && this.isVisionEnabled()) {
+          const pageImages = ocr.pageImages.filter(
+            (img): img is Buffer => !!img,
+          ).slice(0, 3);
+          const perPage: ParsedInvoiceLine[][] = [];
+          const confidences: number[] = [];
+          for (const img of pageImages) {
+            const vision = await this.extractWithVision(img, 'image/png');
+            if (vision && vision.lines.length > 0) {
+              perPage.push(vision.lines);
+              confidences.push(vision.confidence);
+              visionInvoiceNumber ??= vision.invoiceNumber;
+              visionInvoiceDate ??= vision.invoiceDate;
+            }
+          }
+          if (perPage.length > 0) {
+            const deduped: ParsedInvoiceLine[] = [];
+            let prevKey = '';
+            for (const rows of perPage) {
+              const key = JSON.stringify(rows);
+              if (rows.length > 0 && key === prevKey) continue;
+              deduped.push(...rows);
+              if (rows.length > 0) prevKey = key;
+            }
+            if (deduped.length > 0) {
+              parsed = deduped;
+              source = 'vision-ai';
+              confidence = Math.round(
+                confidences.reduce((a, b) => a + b, 0) / confidences.length,
+              );
+              warnings.push(
+                'OCR sin resultados: extracción de prueba con visión AI; revisá cada renglón contra el PDF.',
+              );
+            }
+          }
+        }
       }
 
       if (parsed.length === 0) {
@@ -215,6 +262,8 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       }
 
       const meta = extractInvoiceMeta(lines);
+      if (visionInvoiceNumber) meta.invoiceNumber = visionInvoiceNumber;
+      if (visionInvoiceDate) meta.invoiceDate = visionInvoiceDate;
       return {
         source,
         confidence,
@@ -237,12 +286,14 @@ export class InvoiceExtractionService implements OnModuleDestroy {
     text: string;
     lines: string[];
     pagesLines: string[][];
+    pageImages: (Buffer | null)[];
     confidence: number;
     warnings: string[];
   }> {
     const { createCanvas } = await import('@napi-rs/canvas');
     const allLines: string[] = [];
     const pagesLines: string[][] = [];
+    const pageImages: (Buffer | null)[] = [];
     const confidences: number[] = [];
     const warnings: string[] = [];
 
@@ -253,6 +304,7 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       if (viewport.width * viewport.height > 25_000_000) {
         warnings.push(`Se omitió el OCR de la página ${p} por tamaño excesivo.`);
         pagesLines.push([]);
+        pageImages.push(null);
         page.cleanup?.();
         continue;
       }
@@ -267,6 +319,7 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       page.cleanup?.();
 
       const png = canvas.toBuffer('image/png');
+      pageImages.push(png);
       const result = await this.recognize(png);
       confidences.push(result.confidence);
       const pageLines = result.text
@@ -281,6 +334,7 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       text: allLines.join('\n'),
       lines: allLines,
       pagesLines,
+      pageImages,
       confidence: confidences.length
         ? confidences.reduce((a, b) => a + b, 0) / confidences.length
         : 0,
@@ -297,6 +351,39 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       Math.abs(correctionAngle) > 0.3
         ? await this.rotateImage(prepared, correctionAngle)
         : prepared;
+
+    // Camino de TESTEO (apagado por defecto): visión AI externa si está
+    // habilitado por env y hay API key. Si responde líneas, se usa eso;
+    // si falla o viene vacío, se sigue el camino OCR normal.
+    if (this.isVisionEnabled()) {
+      const vision = await this.extractWithVision(corrected, 'image/png');
+      if (vision && vision.lines.length > 0) {
+        const visionWarnings: string[] = [
+          'Extracción de prueba con visión AI: revisá cada renglón contra la imagen antes de confirmar.',
+        ];
+        if (Math.abs(correctionAngle) > 0.3) {
+          visionWarnings.push(
+            `Se corrigió la inclinación de la foto (${correctionAngle.toFixed(1)}°).`,
+          );
+        }
+        return {
+          source: 'vision-ai',
+          confidence: vision.confidence,
+          pageCount: 1,
+          warnings: visionWarnings,
+          invoiceNumber: vision.invoiceNumber,
+          invoiceDate: vision.invoiceDate,
+          lines: vision.lines,
+          rawText: vision.lines
+            .map(
+              (l) =>
+                `${l.code ? `${l.code} ` : ''}${l.description} ${l.quantity} ${l.unitPurchasePrice}`,
+            )
+            .join('\n'),
+        };
+      }
+    }
+
     const result = await this.recognize(corrected);
     const lines = result.text
       .split('\n')
@@ -413,6 +500,83 @@ export class InvoiceExtractionService implements OnModuleDestroy {
       return canvas.toBuffer('image/png');
     } catch {
       return buffer;
+    }
+  }
+
+  private isVisionEnabled(): boolean {
+    return (
+      process.env.INVOICE_VISION_ENABLED === 'true' &&
+      !!process.env.OPENCODE_GO_API_KEY
+    );
+  }
+
+  /**
+   * TESTEO: manda la imagen a un modelo de visión externo (OpenCode Go,
+   * OpenAI-compatible) y valida la respuesta. Nunca loguea la API key.
+   * Devuelve null ante cualquier falla: el llamador sigue con OCR.
+   */
+  private async extractWithVision(
+    image: Buffer,
+    mimeType: string,
+  ): Promise<ReturnType<typeof parseVisionExtraction>> {
+    const apiKey = process.env.OPENCODE_GO_API_KEY;
+    if (!apiKey) return null;
+    const model = process.env.OPENCODE_GO_VISION_MODEL || 'deepseek-v4.1-flash';
+    const base = (
+      process.env.OPENCODE_GO_BASE_URL || 'https://opencode.ai/zen/go/v1'
+    ).replace(/\/$/, '');
+
+    const prompt = `Extraé los renglones del detalle de esta factura de compra. Devolvé SOLO JSON válido, sin markdown ni explicaciones, con esta forma exacta:
+{"invoiceNumber": string|null, "invoiceDate": "AAAA-MM-DD"|null, "confidence": numero 0-100, "lines": [{"code": string|null, "description": string, "quantity": numero entero, "unitPurchasePrice": numero, "subtotal": numero|null}]}
+Reglas:
+- Una entrada por cada fila del detalle. La primera columna puede ser un código numérico largo (EAN): en ese caso ponelo en "code" y NO lo incluyas en "description".
+- "description" es el texto del producto tal cual se lee.
+- "quantity" es la columna Cantidad (si hay columnas Remitida/Disponible, ignorarlas).
+- Montos en pesos, como números JSON sin separadores de miles ni símbolo $ (ejemplo: 15990.00).
+- Ignorá encabezados, totales, subtotales, descuentos e impuestos como si fueran líneas.
+- Ignorá anotaciones a mano y marcas sobre el papel.
+- No inventes filas ni valores que no se vean.`;
+
+    try {
+      const response = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: prompt },
+                {
+                  type: 'image_url',
+                  image_url: {
+                    url: `data:${mimeType};base64,${image.toString('base64')}`,
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(90_000),
+      });
+      if (!response.ok) {
+        this.logger.warn(
+          `Visión AI (testeo) respondió HTTP ${response.status}; se sigue con OCR.`,
+        );
+        return null;
+      }
+      const data: any = await response.json().catch(() => null);
+      const content = data?.choices?.[0]?.message?.content;
+      if (typeof content !== 'string') return null;
+      return parseVisionExtraction(content);
+    } catch {
+      this.logger.warn('Visión AI (testeo) falló; se sigue con OCR.');
+      return null;
     }
   }
 

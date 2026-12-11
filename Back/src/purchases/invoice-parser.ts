@@ -316,3 +316,80 @@ export function extractInvoiceMeta(lines: string[]): InvoiceMeta {
 
   return meta;
 }
+
+export interface VisionExtraction {
+  invoiceNumber?: string;
+  invoiceDate?: string;
+  confidence: number;
+  lines: ParsedInvoiceLine[];
+}
+
+/**
+ * Valida la respuesta JSON de un modelo de visión (camino de testeo).
+ * Tolera fences de markdown; descarta filas inválidas; null si no queda nada usable.
+ */
+export function parseVisionExtraction(content: string): VisionExtraction | null {
+  if (!content || typeof content !== 'string') return null;
+  const cleaned = content
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```\s*$/, '')
+    .trim();
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(cleaned);
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.lines)) return null;
+
+  const lines: ParsedInvoiceLine[] = [];
+  for (const item of obj.lines) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const description =
+      typeof row.description === 'string' ? row.description.trim() : '';
+    const quantity =
+      typeof row.quantity === 'number' ? Math.round(row.quantity) : NaN;
+    const unit =
+      typeof row.unitPurchasePrice === 'number'
+        ? Math.round(row.unitPurchasePrice)
+        : NaN;
+    if (description.length < 3 || !(quantity >= 1) || !(unit > 0)) continue;
+
+    const code =
+      typeof row.code === 'string' && /^\d{6,14}$/.test(row.code.trim())
+        ? row.code.trim()
+        : undefined;
+    const subtotal =
+      typeof row.subtotal === 'number' && Number.isFinite(row.subtotal)
+        ? Math.round(row.subtotal)
+        : null;
+    lines.push({ code, description, quantity, unitPurchasePrice: unit, subtotal });
+  }
+  if (lines.length === 0) return null;
+
+  const confidence =
+    typeof obj.confidence === 'number' && Number.isFinite(obj.confidence)
+      ? Math.min(100, Math.max(0, Math.round(obj.confidence)))
+      : 70;
+
+  const result: VisionExtraction = { confidence, lines };
+  if (typeof obj.invoiceNumber === 'string' && obj.invoiceNumber.trim()) {
+    result.invoiceNumber = obj.invoiceNumber.trim();
+  }
+  if (typeof obj.invoiceDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.invoiceDate)) {
+    const [, y, m, d] = obj.invoiceDate.match(/^(\d{4})-(\d{2})-(\d{2})$/)!;
+    const month = parseInt(m, 10);
+    const day = parseInt(d, 10);
+    // Febrero puede llegar a 29; el resto según mes (validación simple 1-31).
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      result.invoiceDate = obj.invoiceDate;
+    }
+    void y;
+  }
+  return result;
+}

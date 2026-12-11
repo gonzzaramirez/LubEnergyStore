@@ -530,7 +530,13 @@ export default function CargarFacturaPage() {
         {extraction && (
           <div className="space-y-2">
             <p className="text-xs text-slate-500">
-              Lectura: {extraction.source === "ocr" ? "OCR sobre la imagen" : "texto del PDF"} ·
+              Lectura:{" "}
+              {extraction.source === "vision-ai"
+                ? "Visión AI (testeo)"
+                : extraction.source === "ocr"
+                  ? "OCR sobre la imagen"
+                  : "texto del PDF"}{" "}
+              ·
               confianza orientativa {extraction.confidence}% · {extraction.pageCount} página(s)
             </p>
             {extraction.warnings.length > 0 && (

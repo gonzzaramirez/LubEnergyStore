@@ -124,7 +124,7 @@ export interface InvoiceExtractionLine {
 }
 
 export interface InvoiceExtractionResult {
-  source: "pdf-text" | "ocr";
+  source: "pdf-text" | "ocr" | "vision-ai";
   confidence: number;
   pageCount: number;
   warnings: string[];

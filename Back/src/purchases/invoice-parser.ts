@@ -372,10 +372,13 @@ export function parseVisionExtraction(content: string): VisionExtraction | null 
   }
   if (lines.length === 0) return null;
 
-  const confidence =
+  let confidence =
     typeof obj.confidence === 'number' && Number.isFinite(obj.confidence)
-      ? Math.min(100, Math.max(0, Math.round(obj.confidence)))
+      ? obj.confidence
       : 70;
+  // Algunos modelos devuelven la confianza como fracción 0..1.
+  if (confidence <= 1) confidence *= 100;
+  confidence = Math.min(100, Math.max(0, Math.round(confidence)));
 
   const result: VisionExtraction = { confidence, lines };
   if (typeof obj.invoiceNumber === 'string' && obj.invoiceNumber.trim()) {

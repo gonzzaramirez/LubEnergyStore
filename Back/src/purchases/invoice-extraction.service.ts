@@ -5,6 +5,7 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import { join } from 'path';
+import { randomUUID } from 'crypto';
 import { tmpdir } from 'os';
 import { pathToFileURL } from 'url';
 import { createWorker } from 'tesseract.js';
@@ -543,6 +544,8 @@ Reglas:
         headers: {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
+          // El gateway Go exige sesión por request (si no: HTTP 400 MissingSessionID).
+          'x-opencode-session': randomUUID(),
         },
         body: JSON.stringify({
           model,
@@ -565,8 +568,16 @@ Reglas:
         signal: AbortSignal.timeout(90_000),
       });
       if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        let detail = '';
+        try {
+          const parsedErr = JSON.parse(errText);
+          detail = String(parsedErr?.error?.message || parsedErr?.message || '').slice(0, 200);
+        } catch {
+          detail = errText.slice(0, 200);
+        }
         this.logger.warn(
-          `Visión AI (testeo) respondió HTTP ${response.status}; se sigue con OCR.`,
+          `Visión AI (testeo) respondió HTTP ${response.status}${detail ? `: ${detail}` : ''}; se sigue con OCR.`,
         );
         return null;
       }

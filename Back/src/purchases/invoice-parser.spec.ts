@@ -235,6 +235,12 @@ describe('invoice-parser', () => {
       }));
       expect(parsed?.confidence).toBe(100);
       expect(parsed?.invoiceDate).toBeUndefined();
+
+      const fraction = parseVisionExtraction(JSON.stringify({
+        confidence: 0.92,
+        lines: [{ description: 'PRODUCTO UNO', quantity: 1, unitPurchasePrice: 100, subtotal: 100 }],
+      }));
+      expect(fraction?.confidence).toBe(92);
     });
   });
 

@@ -86,6 +86,8 @@ describe('InvoiceExtractionService (visión AI de testeo)', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toContain('/chat/completions');
     expect(init.headers.Authorization).toBe('Bearer test-key');
+    expect(typeof init.headers['x-opencode-session']).toBe('string');
+    expect(init.headers['x-opencode-session'].length).toBeGreaterThan(0);
     const body = JSON.parse(init.body);
     expect(body.model).toBe('muse-ember-1.1-free');
     expect(body.messages[0].content[1].type).toBe('image_url');

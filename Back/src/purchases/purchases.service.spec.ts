@@ -111,6 +111,50 @@ describe('PurchasesService', () => {
       expect(createArg.data.lines.create[0].unitSalePrice).toBe(2500);
     });
 
+    it('historical: creates RECEIVED order with remaining=0 and allows unlinked lines', async () => {
+      const dto = {
+        supplierId: 'sup-1',
+        historical: true,
+        invoiceNumber: '0001-00006977',
+        invoiceDate: '2026-12-09',
+        lines: [
+          { productName: 'PRODUCTO VIEJO SIN STOCK', quantity: 3, unitPurchasePrice: 1000 },
+          { productId: 'prod-1', productName: 'Product A', quantity: 2, unitPurchasePrice: 500 },
+        ],
+      };
+
+      mockPrisma.supplier.findUnique.mockResolvedValue({ id: 'sup-1', isActive: true });
+
+      const tx = createTx();
+      tx.purchaseOrder.create.mockResolvedValue({ id: 'po-h', lines: [] });
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+
+      await service.create(dto);
+
+      const createArg = tx.purchaseOrder.create.mock.calls[0][0];
+      expect(createArg.data.status).toBe('RECEIVED');
+      expect(createArg.data.isHistorical).toBe(true);
+      expect(createArg.data.invoiceNumber).toBe('0001-00006977');
+      expect(createArg.data.invoiceDate).toEqual(new Date('2026-12-09'));
+      expect(createArg.data.receivedAt).toEqual(new Date('2026-12-09'));
+      expect(createArg.data.totalAmount).toBe(4000);
+      expect(createArg.data.lines.create[0].remaining).toBe(0);
+      expect(createArg.data.lines.create[0].productId).toBeNull();
+      expect(createArg.data.lines.create[1].remaining).toBe(0);
+    });
+
+    it('non-historical still rejects unlinked lines', async () => {
+      mockPrisma.supplier.findUnique.mockResolvedValue({ id: 'sup-1', isActive: true });
+
+      const dto = {
+        supplierId: 'sup-1',
+        lines: [{ productName: 'Suelto', quantity: 1, unitPurchasePrice: 100 }],
+      };
+
+      await expect(service.create(dto)).rejects.toThrow(BadRequestException);
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    });
+
     it('should throw BadRequestException when supplier not found', async () => {
       mockPrisma.supplier.findUnique.mockResolvedValue(null);
 
@@ -171,6 +215,18 @@ describe('PurchasesService', () => {
 
       expect(mockPrisma.purchaseOrder.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { status: 'PENDING' } }),
+      );
+    });
+
+    it('should filter by historical flag', async () => {
+      mockPrisma.purchaseOrder.findMany.mockResolvedValue([]);
+      mockPrisma.purchaseOrder.count.mockResolvedValue(0);
+      mockPrisma.$transaction.mockImplementation(async (queries: any) => Promise.all(queries));
+
+      await service.findAll(1, 20, undefined, true);
+
+      expect(mockPrisma.purchaseOrder.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { isHistorical: true } }),
       );
     });
   });

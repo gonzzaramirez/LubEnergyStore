@@ -60,6 +60,8 @@ export default function CargarFacturaPage() {
   // Si la orden ya se creó pero la recepción falló, el reintento reanuda solo
   // la recepción: nunca se crea una segunda orden.
   const [createdPoId, setCreatedPoId] = useState<string | null>(null);
+  // Modo histórica: se guarda en el historial sin tocar stock ni precios.
+  const [historical, setHistorical] = useState(false);
   // Modal "nuevo producto desde este renglón"
   const [creatingForLine, setCreatingForLine] = useState<number | null>(null);
   const [savingProduct, setSavingProduct] = useState(false);
@@ -399,7 +401,7 @@ export default function CargarFacturaPage() {
       toast.error("Agregá al menos un renglón");
       return;
     }
-    if (lines.some((l) => !l.productId)) {
+    if (!historical && lines.some((l) => !l.productId)) {
       toast.error("Vinculá cada renglón a un producto del stock (buscalo y elegilo)");
       return;
     }
@@ -407,7 +409,7 @@ export default function CargarFacturaPage() {
       toast.error("La cantidad de cada renglón debe ser al menos 1");
       return;
     }
-    if (lines.some((l) => !(l.unitPurchasePrice > 0))) {
+    if (!historical && lines.some((l) => !(l.unitPurchasePrice > 0))) {
       toast.error("Cargá el precio de compra en cada renglón (no puede quedar en 0: se guardaría como costo)");
       return;
     }
@@ -415,7 +417,7 @@ export default function CargarFacturaPage() {
       const product = l.productId ? getProductById(l.productId) : undefined;
       return product?.flavors?.some((f) => f.isActive) && !l.flavorId;
     });
-    if (missingFlavor) {
+    if (!historical && missingFlavor) {
       toast.error("Elegí la variante en los renglones que la tienen");
       return;
     }
@@ -436,19 +438,30 @@ export default function CargarFacturaPage() {
         const po = await createPurchase({
           supplierId,
           notes: composeInvoiceNotes(invoiceNumber, invoiceDate, notes) || undefined,
+          historical: historical || undefined,
+          invoiceNumber: invoiceNumber.trim() || undefined,
+          invoiceDate: invoiceDate || undefined,
           lines: payloadLines,
         });
         poId = po.id;
         setCreatedPoId(po.id);
       }
-      await receivePurchase(poId);
-      toast.success("Compra registrada: stock y costo actualizados");
+      if (!historical) {
+        await receivePurchase(poId);
+      }
+      toast.success(
+        historical
+          ? "Factura antigua guardada en el historial (no se sumó al stock)"
+          : "Compra registrada: stock y costo actualizados",
+      );
       router.push(`/dashboard/compras/${poId}`);
     } catch {
       toast.error(
-        poId
-          ? "La orden ya se creó y quedó pendiente: tocá de nuevo para reintentar solo la recepción (no se duplica la compra)."
-          : "No se pudo completar la confirmación. Revisá en Órdenes de Compra si quedó una orden pendiente y recibila desde el detalle.",
+        historical && poId
+          ? "La factura ya quedó guardada en el historial: revisá el detalle en Órdenes de Compra."
+          : poId
+            ? "La orden ya se creó y quedó pendiente: tocá de nuevo para reintentar solo la recepción (no se duplica la compra)."
+            : "No se pudo completar la confirmación. Revisá en Órdenes de Compra si quedó una orden pendiente y recibila desde el detalle.",
       );
     } finally {
       setSaving(false);
@@ -540,6 +553,40 @@ export default function CargarFacturaPage() {
         <aside className="order-2 lg:order-1 lg:sticky lg:top-6 space-y-4">
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-4">
           <h2 className="font-semibold">Proveedor y comprobante</h2>
+          <div>
+            <span className="block text-sm font-medium text-slate-700 mb-1">Tipo de carga</span>
+            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                aria-pressed={!historical}
+                onClick={() => setHistorical(false)}
+                className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                  !historical
+                    ? "bg-black text-white shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Compra para stock
+              </button>
+              <button
+                type="button"
+                aria-pressed={historical}
+                onClick={() => setHistorical(true)}
+                className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                  historical
+                    ? "bg-black text-white shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Factura antigua
+              </button>
+            </div>
+            <p className="text-xs text-slate-400 mt-1.5">
+              {historical
+                ? "Histórica: se guarda en el historial con su fecha y número. No suma stock ni cambia precios actuales, y puede quedar sin vincular."
+                : "Suma stock y actualiza el precio de compra al confirmar."}
+            </p>
+          </div>
           <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className={inputClass} required>
             <option value="">Seleccioná un proveedor</option>
             {suppliers.map((s) => (
@@ -641,7 +688,7 @@ export default function CargarFacturaPage() {
               <span className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-red-500" /> Sin vincular
               </span>
-              <strong className={unlinkedCount > 0 ? "text-red-600" : ""}>
+              <strong className={!historical && unlinkedCount > 0 ? "text-red-600" : ""}>
                 {unlinkedCount}
               </strong>
             </li>
@@ -649,7 +696,7 @@ export default function CargarFacturaPage() {
               <span className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-400" /> Sin variante
               </span>
-              <strong className={missingVariantCount > 0 ? "text-amber-600" : ""}>
+              <strong className={!historical && missingVariantCount > 0 ? "text-amber-600" : ""}>
                 {missingVariantCount}
               </strong>
             </li>
@@ -666,10 +713,16 @@ export default function CargarFacturaPage() {
             className="w-full px-4 py-3 bg-black text-white rounded-lg hover:bg-slate-800 transition-colors text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2"
           >
             {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-            {createdPoId ? "Reintentar recepción de la compra" : "Confirmar compra y sumar al stock"}
+            {historical
+              ? "Guardar en el historial (sin tocar stock)"
+              : createdPoId
+                ? "Reintentar recepción de la compra"
+                : "Confirmar compra y sumar al stock"}
           </button>
           <p className="text-xs text-slate-400">
-            Nada se guarda hasta que confirmás. Revisá cada renglón contra la factura.
+            {historical
+              ? "Queda registrada con su fecha y número. No suma stock ni cambia precios actuales."
+              : "Nada se guarda hasta que confirmás. Revisá cada renglón contra la factura."}
           </p>
         </div>
 
@@ -715,7 +768,7 @@ export default function CargarFacturaPage() {
             </div>
           )}
 
-          {(unlinkedCount > 0 || missingVariantCount > 0) && (
+          {!historical && (unlinkedCount > 0 || missingVariantCount > 0) && (
             <div className="flex items-center gap-2 bg-red-50 border border-red-200 rounded-md p-3 text-sm text-red-700">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>
@@ -739,7 +792,7 @@ export default function CargarFacturaPage() {
             const selectedProduct = line.productId ? getProductById(line.productId) : undefined;
             const hasFlavors = Boolean(selectedProduct?.flavors?.some((f) => f.isActive));
             const needsVariant = hasFlavors && !line.flavorId;
-            const incomplete = !line.productId || needsVariant;
+            const incomplete = !historical && (!line.productId || needsVariant);
             const searchTerm = (productSearch[idx] || "").toLowerCase();
             const filteredProducts = activeProducts.filter(
               (p) =>

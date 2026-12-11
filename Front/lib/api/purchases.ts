@@ -13,6 +13,9 @@ export interface PurchaseOrderLineDto {
 export interface CreatePurchaseOrderDto {
   supplierId: string;
   notes?: string;
+  historical?: boolean;
+  invoiceNumber?: string;
+  invoiceDate?: string;
   lines: PurchaseOrderLineDto[];
 }
 
@@ -37,6 +40,9 @@ export interface PurchaseOrder {
   status: 'PENDING' | 'RECEIVED' | 'CANCELLED';
   notes: string | null;
   totalAmount: number;
+  isHistorical?: boolean;
+  invoiceNumber?: string | null;
+  invoiceDate?: string | null;
   createdAt: string;
   receivedAt: string | null;
   updatedAt: string;
@@ -56,11 +62,13 @@ export async function getPurchases(
   page?: number,
   limit?: number,
   status?: string,
+  historical?: boolean,
 ): Promise<PaginatedPurchasesResponse> {
   const url = new URL(`${API_URL}/purchases`);
   if (page) url.searchParams.append('page', page.toString());
   if (limit) url.searchParams.append('limit', limit.toString());
   if (status) url.searchParams.append('status', status);
+  if (historical !== undefined) url.searchParams.append('historical', String(historical));
 
   const response = await fetch(url.toString(), {
     cache: "no-store",

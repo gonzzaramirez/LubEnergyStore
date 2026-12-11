@@ -100,6 +100,9 @@ model PurchaseOrder {
   status      POStatus      @default(PENDING)
   notes       String?       @db.Text
   totalAmount Int           @default(0)
+  isHistorical Boolean     @default(false) @map("is_historical")
+  invoiceNumber String?    @map("invoice_number") @db.VarChar(30)
+  invoiceDate DateTime?     @map("invoice_date")
   createdAt   DateTime      @default(now())
   receivedAt  DateTime?     @map("received_at")
   updatedAt   DateTime      @updatedAt

@@ -71,7 +71,10 @@ describe('PurchasesController', () => {
 
       const result = await controller.findAll('1', '20', 'PENDING');
 
-      expect(service.findAll).toHaveBeenCalledWith(1, 20, 'PENDING');
+      expect(service.findAll).toHaveBeenCalledWith(1, 20, 'PENDING', undefined);
+
+      await controller.findAll('1', '20', undefined, 'true');
+      expect(service.findAll).toHaveBeenCalledWith(1, 20, undefined, true);
       expect(result).toBeDefined();
     });
   });

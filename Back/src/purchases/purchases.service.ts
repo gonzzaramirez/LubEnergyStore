@@ -29,8 +29,9 @@ export class PurchasesService {
       0,
     );
 
-    // Validate each line has productId or flavorId (required for stock tracking)
-    for (const line of dto.lines) {
+    // Validate each line has productId or flavorId (required for stock tracking).
+    // Las compras históricas no mueven stock: pueden quedar sin vincular.
+    if (!dto.historical) for (const line of dto.lines) {
       if (!line.productId && !line.flavorId) {
         throw new BadRequestException(
           `La línea "${line.productName}" debe estar vinculada a un producto o variante para actualizar el stock.`,
@@ -44,6 +45,17 @@ export class PurchasesService {
           supplierId: dto.supplierId,
           notes: dto.notes,
           totalAmount,
+          // Histórica: nace RECEIVED sin pasar por receive() (no toca stock
+          // ni purchasePrice) y con remaining=0 (las ventas no la consumen).
+          status: dto.historical ? 'RECEIVED' : undefined,
+          receivedAt: dto.historical
+            ? dto.invoiceDate
+              ? new Date(dto.invoiceDate)
+              : new Date()
+            : undefined,
+          isHistorical: !!dto.historical,
+          invoiceNumber: dto.invoiceNumber?.trim() ? dto.invoiceNumber.trim() : null,
+          invoiceDate: dto.invoiceDate ? new Date(dto.invoiceDate) : null,
           lines: {
             create: dto.lines.map((line) => ({
               productId: line.productId || null,
@@ -51,7 +63,7 @@ export class PurchasesService {
               productName: line.productName,
               flavorName: line.flavorName || null,
               quantity: line.quantity,
-              remaining: line.quantity,
+              remaining: dto.historical ? 0 : line.quantity,
               unitPurchasePrice: line.unitPurchasePrice,
               unitSalePrice: line.unitSalePrice ?? null,
             })),
@@ -67,10 +79,13 @@ export class PurchasesService {
     });
   }
 
-  async findAll(page = 1, limit = 20, status?: string) {
+  async findAll(page = 1, limit = 20, status?: string, historical?: boolean) {
     const where: any = {};
     if (status) {
       where.status = status as POStatus;
+    }
+    if (historical !== undefined) {
+      where.isHistorical = historical;
     }
 
     const skip = (page - 1) * limit;

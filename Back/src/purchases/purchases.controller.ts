@@ -52,11 +52,13 @@ export class PurchasesController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('status') status?: string,
+    @Query('historical') historical?: string,
   ) {
     return this.purchasesService.findAll(
       page ? Math.max(1, parseInt(page, 10)) : 1,
       limit ? Math.min(Math.max(1, parseInt(limit, 10)), 100) : 20,
       status,
+      historical === 'true' ? true : historical === 'false' ? false : undefined,
     );
   }
 

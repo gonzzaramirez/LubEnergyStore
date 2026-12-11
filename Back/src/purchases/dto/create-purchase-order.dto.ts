@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsArray, ValidateNested, IsInt, Min, IsOptional, ArrayMinSize } from 'class-validator';
+import { IsString, IsNotEmpty, IsArray, ValidateNested, IsInt, Min, IsOptional, ArrayMinSize, IsBoolean, IsDateString } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class CreatePurchaseOrderLineDto {
@@ -40,6 +40,19 @@ export class CreatePurchaseOrderDto {
   @IsString()
   @IsOptional()
   notes?: string;
+
+  // Factura antigua: se registra en el historial SIN tocar stock ni precios.
+  @IsBoolean()
+  @IsOptional()
+  historical?: boolean;
+
+  @IsString()
+  @IsOptional()
+  invoiceNumber?: string;
+
+  @IsDateString()
+  @IsOptional()
+  invoiceDate?: string;
 
   @IsArray()
   @ArrayMinSize(1)

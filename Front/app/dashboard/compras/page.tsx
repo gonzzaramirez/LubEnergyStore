@@ -24,18 +24,24 @@ export default function ComprasPage() {
   const [orders, setOrders] = useState<PurchaseOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>("");
+  const [historicalFilter, setHistoricalFilter] = useState<string>("");
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await getPurchases(1, 50, statusFilter || undefined);
+      const res = await getPurchases(
+        1,
+        50,
+        statusFilter || undefined,
+        historicalFilter === "" ? undefined : historicalFilter === "true",
+      );
       setOrders(res.data);
     } catch {
       // silent
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, [statusFilter, historicalFilter]);
 
   useEffect(() => {
     fetchData();
@@ -85,6 +91,27 @@ export default function ComprasPage() {
         ))}
       </div>
 
+      {/* Tipo: stock vs históricas */}
+      <div className="flex gap-2">
+        {[
+          { value: "", label: "Todas las compras" },
+          { value: "false", label: "De stock" },
+          { value: "true", label: "Históricas" },
+        ].map((opt) => (
+          <button
+            key={opt.value}
+            onClick={() => setHistoricalFilter(opt.value)}
+            className={`px-3 py-1.5 text-sm rounded-md border transition-colors ${
+              historicalFilter === opt.value
+                ? "bg-black text-white border-black"
+                : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
       {loading ? (
         <div className="flex justify-center py-12">
           <Loader2 className="w-6 h-6 animate-spin text-slate-400" />
@@ -112,11 +139,21 @@ export default function ComprasPage() {
                   <tr key={o.id} className="hover:bg-slate-50 transition-colors">
                     <td className="px-6 py-4 font-medium text-slate-900">
                       {o.supplier?.name || "—"}
+                      {o.invoiceNumber && (
+                        <div className="text-xs font-normal text-slate-400">
+                          Factura {o.invoiceNumber}
+                        </div>
+                      )}
                     </td>
                     <td className="px-6 py-4">
                       <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${STATUS_COLORS[o.status]}`}>
                         {STATUS_LABELS[o.status]}
                       </span>
+                      {o.isHistorical && (
+                        <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-slate-200 text-slate-600 ml-1.5">
+                          Histórica
+                        </span>
+                      )}
                     </td>
                     <td className="px-6 py-4 text-slate-600">
                       {o.lines?.length || 0} productos
@@ -125,7 +162,9 @@ export default function ComprasPage() {
                       {formatPrice(o.totalAmount)}
                     </td>
                     <td className="px-6 py-4 text-slate-500 text-xs">
-                      {format(new Date(o.createdAt), "dd/MM/yyyy HH:mm", { locale: es })}
+                      {o.isHistorical && o.invoiceDate
+                        ? format(new Date(o.invoiceDate), "dd/MM/yyyy", { locale: es })
+                        : format(new Date(o.createdAt), "dd/MM/yyyy HH:mm", { locale: es })}
                     </td>
                     <td className="px-6 py-4">
                       <Link

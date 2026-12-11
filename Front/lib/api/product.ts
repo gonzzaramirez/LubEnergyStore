@@ -78,7 +78,16 @@ export async function createProduct(data: CreateProductDto): Promise<Product> {
   });
 
   if (!response.ok) {
-    throw new Error("Error al crear el producto");
+    let message = "Error al crear el producto";
+    try {
+      const body = await response.json();
+      if (body?.message) {
+        message = Array.isArray(body.message) ? body.message[0] : body.message;
+      }
+    } catch {
+      // se mantiene el mensaje genérico
+    }
+    throw new Error(message);
   }
 
   return response.json();

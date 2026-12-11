@@ -4,6 +4,7 @@ import {
   normalizeText,
   scoreNameMatch,
   suggestProduct,
+  bestProductMatch,
   suggestFlavor,
   findSupplierInText,
 } from "../lib/invoice-matching.ts";
@@ -40,6 +41,19 @@ describe("suggestProduct", () => {
 
   it("devuelve null cuando nada coincide lo suficiente", () => {
     assert.equal(suggestProduct("PRODUCTO INEXISTENTE XYZ", products), null);
+  });
+});
+
+describe("bestProductMatch", () => {
+  it("devuelve la mejor coincidencia aunque esté por debajo del umbral de sugerencia", () => {
+    const best = bestProductMatch("SHELL GENERICO", products);
+    assert.ok(best);
+    assert.ok(best.score < 0.5, `score=${best.score}`);
+    assert.equal(suggestProduct("SHELL GENERICO", products), null);
+  });
+
+  it("devuelve null solo cuando no hay productos cargados", () => {
+    assert.equal(bestProductMatch("ACEITE SHELL", []), null);
   });
 });
 

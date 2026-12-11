@@ -49,10 +49,14 @@ export interface ProductLike {
   name: string;
 }
 
-export function suggestProduct<T extends ProductLike>(
+/**
+ * Mejor coincidencia disponible aunque no alcance el umbral de sugerencia.
+ * Sirve para explicarle al operador qué es lo más parecido que hay en stock.
+ * Devuelve null solo cuando no hay productos cargados.
+ */
+export function bestProductMatch<T extends ProductLike>(
   description: string,
   products: T[],
-  threshold = 0.5,
 ): { product: T; score: number } | null {
   let best: { product: T; score: number } | null = null;
   for (const product of products) {
@@ -61,6 +65,15 @@ export function suggestProduct<T extends ProductLike>(
       best = { product, score };
     }
   }
+  return best;
+}
+
+export function suggestProduct<T extends ProductLike>(
+  description: string,
+  products: T[],
+  threshold = 0.5,
+): { product: T; score: number } | null {
+  const best = bestProductMatch(description, products);
   return best && best.score >= threshold ? best : null;
 }
 

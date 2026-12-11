@@ -11,9 +11,16 @@ import {
   type InvoiceExtractionResult,
 } from "@/lib/api/purchases";
 import { getSuppliers } from "@/lib/api/suppliers";
-import { getProducts } from "@/lib/api/product";
-import type { Supplier, Product } from "@/lib/types";
-import { suggestProduct, suggestFlavor, findSupplierInText } from "@/lib/invoice-matching";
+import { getProducts, createProduct } from "@/lib/api/product";
+import { getCategories } from "@/lib/api/category";
+import type { Supplier, Product, Category } from "@/lib/types";
+import {
+  suggestProduct,
+  bestProductMatch,
+  suggestFlavor,
+  findSupplierInText,
+  normalizeText,
+} from "@/lib/invoice-matching";
 import { composeInvoiceNotes } from "@/lib/invoice-notes";
 import { toast } from "sonner";
 import {
@@ -31,12 +38,17 @@ import {
 interface ReviewLine extends PurchaseOrderLineDto {
   rawDescription: string;
   suggested: boolean;
+  // Mejor coincidencia en stock aunque no alcance para sugerir (para explicar
+  // en pantalla por qué un renglón quedó sin vincular).
+  matchName?: string;
+  matchScore?: number;
 }
 
 export default function CargarFacturaPage() {
   const router = useRouter();
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
   const [supplierId, setSupplierId] = useState("");
   const [notes, setNotes] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
@@ -47,6 +59,19 @@ export default function CargarFacturaPage() {
   // Si la orden ya se creó pero la recepción falló, el reintento reanuda solo
   // la recepción: nunca se crea una segunda orden.
   const [createdPoId, setCreatedPoId] = useState<string | null>(null);
+  // Modal "nuevo producto desde este renglón"
+  const [creatingForLine, setCreatingForLine] = useState<number | null>(null);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [newProduct, setNewProduct] = useState({
+    name: "",
+    slug: "",
+    sku: "",
+    description: "",
+    price: 0,
+    purchasePrice: 0,
+    categoryId: "",
+    defaultSupplierId: "",
+  });
   const [loadingData, setLoadingData] = useState(true);
   const [fileName, setFileName] = useState("");
   const [extraction, setExtraction] = useState<InvoiceExtractionResult | null>(null);
@@ -67,6 +92,12 @@ export default function CargarFacturaPage() {
       } finally {
         setLoadingData(false);
       }
+      // Categorías opcionales (solo para el alta rápida); si fallan, el alta sigue sin ellas.
+      try {
+        setCategories(await getCategories());
+      } catch {
+        setCategories([]);
+      }
     }
     load();
   }, []);
@@ -86,9 +117,11 @@ export default function CargarFacturaPage() {
   const activeProducts = useMemo(() => products.filter((p) => p.isActive), [products]);
   const getProductById = (id: string) => products.find((p) => p.id === id);
 
-  const buildReviewLines = (result: InvoiceExtractionResult): ReviewLine[] =>
-    result.lines.map((line) => {
-      const suggestion = suggestProduct(line.description, activeProducts);
+  const buildReviewLines = (result: InvoiceExtractionResult): ReviewLine[] => {
+    const built = result.lines.map((line) => {
+      const best = bestProductMatch(line.description, activeProducts);
+      const suggestion =
+        best && best.score >= 0.5 ? best : suggestProduct(line.description, activeProducts);
       const product = suggestion?.product;
       const flavor = product?.flavors?.length
         ? suggestFlavor(
@@ -106,8 +139,16 @@ export default function CargarFacturaPage() {
         unitSalePrice: product?.price,
         rawDescription: line.description,
         suggested: Boolean(product),
+        matchName: best?.product.name,
+        matchScore: best?.score,
       };
     });
+    // Los renglones sin vincular van primero: son los que necesitan decisión.
+    return [
+      ...built.filter((l) => !l.productId),
+      ...built.filter((l) => l.productId),
+    ];
+  };
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
@@ -188,14 +229,35 @@ export default function CargarFacturaPage() {
   };
 
   const clearProduct = (idx: number) => {
-    setLines(
-      lines.map((line, i) =>
-        i === idx
-          ? { ...line, productId: undefined, flavorId: undefined, flavorName: undefined, productName: line.rawDescription, suggested: false, unitSalePrice: undefined }
-          : line,
-      ),
-    );
-    setProductSearch(productSearch.map((s, i) => (i === idx ? "" : s)));
+    const current = lines[idx];
+    if (!current) return;
+    const best = bestProductMatch(current.rawDescription, activeProducts);
+    // Al desvincular, el renglón vuelve al frente: necesita decisión.
+    setLines((prev) => {
+      const next = [...prev];
+      const [removed] = next.splice(idx, 1);
+      if (!removed) return prev;
+      return [
+        {
+          ...removed,
+          productId: undefined,
+          flavorId: undefined,
+          flavorName: undefined,
+          productName: removed.rawDescription,
+          suggested: false,
+          unitSalePrice: undefined,
+          matchName: best?.product.name,
+          matchScore: best?.score,
+        },
+        ...next,
+      ];
+    });
+    setProductSearch((prev) => {
+      const next = [...prev];
+      next.splice(idx, 1);
+      return ["", ...next];
+    });
+    setOpenDropdown(0);
   };
 
   const addLine = () => {
@@ -213,6 +275,82 @@ export default function CargarFacturaPage() {
   };
 
   const totalAmount = lines.reduce((s, l) => s + l.quantity * l.unitPurchasePrice, 0);
+  const unlinkedCount = lines.filter((l) => !l.productId).length;
+
+  const generateSlug = (name: string) =>
+    normalizeText(name).replace(/ /g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+
+  const openCreateProduct = (idx: number) => {
+    const line = lines[idx];
+    if (!line) return;
+    const baseName = line.rawDescription || line.productName;
+    const slug = generateSlug(baseName);
+    setNewProduct({
+      name: baseName,
+      slug,
+      sku: slug.toUpperCase().replace(/-/g, "").slice(0, 20),
+      description: invoiceNumber
+        ? `Creado desde la factura ${invoiceNumber}`
+        : "Creado desde una factura de compra",
+      price: line.unitSalePrice ?? 0,
+      purchasePrice: line.unitPurchasePrice || 0,
+      categoryId: "",
+      defaultSupplierId: supplierId || "",
+    });
+    setCreatingForLine(idx);
+  };
+
+  const submitCreateProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (creatingForLine === null) return;
+    if (!newProduct.name.trim() || !newProduct.slug.trim() || !newProduct.sku.trim()) {
+      toast.error("Completá nombre, slug y SKU");
+      return;
+    }
+    if (!(newProduct.price > 0)) {
+      toast.error("Cargá un precio de venta mayor a 0");
+      return;
+    }
+    setSavingProduct(true);
+    try {
+      const created = await createProduct({
+        name: newProduct.name.trim(),
+        slug: newProduct.slug.trim(),
+        sku: newProduct.sku.trim(),
+        description: newProduct.description.trim() || newProduct.name.trim(),
+        price: Number(newProduct.price),
+        purchasePrice: newProduct.purchasePrice > 0 ? Number(newProduct.purchasePrice) : undefined,
+        categoryId: newProduct.categoryId ? Number(newProduct.categoryId) : undefined,
+        defaultSupplierId: newProduct.defaultSupplierId || undefined,
+        stockQuantity: 0,
+      });
+      setProducts((prev) => [created, ...prev]);
+      const idx = creatingForLine;
+      setLines((prev) =>
+        prev.map((line, i) =>
+          i === idx
+            ? {
+                ...line,
+                productId: created.id,
+                productName: created.name,
+                unitSalePrice: line.unitSalePrice ?? created.price,
+                suggested: false,
+                matchName: undefined,
+                matchScore: undefined,
+              }
+            : line,
+        ),
+      );
+      setCreatingForLine(null);
+      toast.success(`Producto «${created.name}» creado y vinculado`);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "No se pudo crear el producto",
+      );
+    } finally {
+      setSavingProduct(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -433,6 +571,17 @@ export default function CargarFacturaPage() {
             </p>
           )}
 
+          {unlinkedCount > 0 && (
+            <div className="flex items-center gap-2 bg-red-50 border border-red-200 rounded-md p-3 text-sm text-red-700">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>{unlinkedCount} renglón(es) sin vincular</strong> — aparecen
+                primero, en rojo. Buscá el producto en el stock o creá uno nuevo desde
+                el mismo renglón.
+              </span>
+            </div>
+          )}
+
           {lines.map((line, idx) => {
             const selectedProduct = line.productId ? getProductById(line.productId) : undefined;
             const hasFlavors = Boolean(selectedProduct?.flavors?.some((f) => f.isActive));
@@ -445,7 +594,14 @@ export default function CargarFacturaPage() {
             const isOpen = openDropdown === idx;
 
             return (
-              <div key={idx} className="flex flex-col gap-3 border-b border-slate-100 pb-4 last:border-0">
+              <div
+                key={idx}
+                className={`flex flex-col gap-3 border-b pb-4 last:border-0 ${
+                  !line.productId
+                    ? "border-red-300 bg-red-50/60 rounded-md p-3"
+                    : "border-slate-100"
+                }`}
+              >
                 <div className="flex gap-3 items-start">
                   <div className="flex-[1.5] space-y-1 relative" ref={(el) => { searchRefs.current[idx] = el; }}>
                     <label className="text-xs text-slate-500 font-medium">Producto *</label>
@@ -577,16 +733,48 @@ export default function CargarFacturaPage() {
                   </button>
                 </div>
 
-                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs ml-1">
-                  {line.suggested && line.productId && (
-                    <span className="text-green-600 font-medium">Sugerido por nombre — confirmá que sea este</span>
-                  )}
-                  {line.rawDescription && line.rawDescription !== line.productName && (
-                    <span className="text-slate-400">La factura dice: &quot;{line.rawDescription}&quot;</span>
+                <div className="flex flex-col gap-1.5 text-xs ml-1">
+                  {line.productId && line.suggested && (
+                    <span className="text-green-600 font-medium">
+                      Sugerido por nombre
+                      {typeof line.matchScore === "number"
+                        ? ` (${Math.round(line.matchScore * 100)}%)`
+                        : ""}{" "}
+                      — confirmá que sea este
+                    </span>
                   )}
                   {!line.productId && (
-                    <span className="text-amber-600 font-medium">Sin vincular: elegí el producto del stock</span>
+                    <div className="flex flex-col gap-1.5 text-red-700">
+                      <span>
+                        <strong>La factura dice:</strong> «
+                        {line.rawDescription || line.productName || "—"}»
+                      </span>
+                      {line.matchName ? (
+                        <span>
+                          Coincidencia más cercana: «{line.matchName}» (
+                          {Math.round((line.matchScore ?? 0) * 100)}%) — no alcanza:
+                          elegí otro producto o creá uno nuevo.
+                        </span>
+                      ) : (
+                        <span>Sin coincidencias en el stock cargado.</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openCreateProduct(idx)}
+                        className="self-start flex items-center gap-1 px-2.5 py-1.5 bg-red-600 text-white rounded-md hover:bg-red-700 font-medium"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Crear producto nuevo con este nombre
+                      </button>
+                    </div>
                   )}
+                  {line.productId &&
+                    line.rawDescription &&
+                    line.rawDescription !== line.productName && (
+                      <span className="text-slate-400">
+                        La factura dice: «{line.rawDescription}»
+                      </span>
+                    )}
                 </div>
               </div>
             );
@@ -617,6 +805,175 @@ export default function CargarFacturaPage() {
           {createdPoId ? "Reintentar recepción de la compra" : "Confirmar compra y sumar al stock"}
         </button>
       </form>
+
+      {/* Alta rápida de producto desde un renglón sin vincular */}
+      {creatingForLine !== null && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={submitCreateProduct}
+            className="bg-white rounded-lg shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-lg font-semibold">Nuevo producto desde la factura</h3>
+                <p className="text-sm text-slate-500">
+                  La factura dice: «
+                  {lines[creatingForLine]?.rawDescription ||
+                    lines[creatingForLine]?.productName}
+                  »
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreatingForLine(null)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-sm font-medium text-slate-700">Nombre *</label>
+              <input
+                type="text"
+                value={newProduct.name}
+                onChange={(e) =>
+                  setNewProduct((prev) => ({
+                    ...prev,
+                    name: e.target.value,
+                    slug: generateSlug(e.target.value),
+                    sku: generateSlug(e.target.value).toUpperCase().replace(/-/g, "").slice(0, 20),
+                  }))
+                }
+                className={inputClass}
+                required
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <label className="block text-sm font-medium text-slate-700">Slug *</label>
+                <input
+                  type="text"
+                  value={newProduct.slug}
+                  onChange={(e) => setNewProduct({ ...newProduct, slug: e.target.value })}
+                  className={inputClass}
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-sm font-medium text-slate-700">SKU *</label>
+                <input
+                  type="text"
+                  value={newProduct.sku}
+                  onChange={(e) => setNewProduct({ ...newProduct, sku: e.target.value })}
+                  className={inputClass}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-sm font-medium text-slate-700">Descripción *</label>
+              <textarea
+                value={newProduct.description}
+                onChange={(e) => setNewProduct({ ...newProduct, description: e.target.value })}
+                className={inputClass}
+                rows={2}
+                required
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <label className="block text-sm font-medium text-slate-700">Categoría</label>
+                <select
+                  value={newProduct.categoryId}
+                  onChange={(e) => setNewProduct({ ...newProduct, categoryId: e.target.value })}
+                  className={inputClass}
+                >
+                  <option value="">Sin categoría</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-sm font-medium text-slate-700">Proveedor habitual</label>
+                <select
+                  value={newProduct.defaultSupplierId}
+                  onChange={(e) =>
+                    setNewProduct({ ...newProduct, defaultSupplierId: e.target.value })
+                  }
+                  className={inputClass}
+                >
+                  <option value="">Sin proveedor</option>
+                  {suppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <label className="block text-sm font-medium text-slate-700">Precio de venta *</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={newProduct.price || ""}
+                  onChange={(e) =>
+                    setNewProduct({ ...newProduct, price: parseInt(e.target.value) || 0 })
+                  }
+                  className={inputClass}
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-sm font-medium text-slate-700">Precio de compra</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={newProduct.purchasePrice || ""}
+                  onChange={(e) =>
+                    setNewProduct({
+                      ...newProduct,
+                      purchasePrice: parseInt(e.target.value) || 0,
+                    })
+                  }
+                  className={inputClass}
+                />
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-400">
+              El stock arranca en 0: se suma la cantidad de este renglón al confirmar la compra.
+            </p>
+
+            <div className="flex gap-2 justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => setCreatingForLine(null)}
+                className="px-4 py-2 border border-slate-300 rounded-md text-sm hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingProduct}
+                className="px-4 py-2 bg-black text-white rounded-md text-sm hover:bg-slate-800 disabled:opacity-50 flex items-center gap-2"
+              >
+                {savingProduct && <Loader2 className="w-4 h-4 animate-spin" />}
+                Crear y vincular
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
